@@ -230,10 +230,14 @@ OpenMount requires macOS 13. Current rclone releases require macOS 12+.
 ## Development
 
 ```bash
-make test   # 33 tests: mount command contract, output parsers (validated
+make test   # 36 tests: mount command contract, output parsers (validated
             # against real rclone 1.68 output), config store round-trip and
-            # migration, process engine (spawn, timeout-kill, streaming)
+            # migration, process engine (spawn, timeout-kill, streaming),
+            # privilege-escaping contract
 ```
+
+For the full end-to-end pipeline check (real rclone, real mount/unmount
+cycle through the app's own MountManager): `./scripts/e2e.sh`.
 
 Project layout:
 
