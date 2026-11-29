@@ -39,15 +39,32 @@
 - LogFileTail.stop close race: guarded by a `stopped` flag under the lock; handler nil'd
   before close.
 
-## Verification evidence (fresh, after round-2 remediation)
+## Round-3 (cycle 2) finding and its remediation
+1. HIGH "S3 fix ships with no test and no run evidence": both requested e2e regressions are
+   implemented and green:
+   - Adoption: a second MountManager sharing store/rclone runs reconcileAtLaunch() while
+     our mount is live -> .mounted, isExternal true, pid equals the live rclone pid.
+     This executes the previously-untested findRclonePids/pgrep path for the true case.
+   - Foreign occupant: with the foreign mount at the drive's path, reconcileAtLaunch()
+     reports .failed with pid nil and isExternal false (not adopted).
+   Also hardened (the reviewer's non-blocking notes 2 and 4):
+   - deleteDrive only force-unmounts a path that is ours (phase was mounted, or a
+     matching rclone pid exists); foreign volumes survive drive deletion untouched.
+   - LogFileTail's reader callback checks `stopped` under the lock before reading,
+     narrowing the close race.
+
+## Verification evidence (fresh, after round-3 remediation)
 - ./scripts/build.sh release -> "Built build/release/OpenMount (release, arm64)" (0 errors)
 - ./scripts/test.sh -> "Test run with 37 tests in 5 suites passed"
-- ./scripts/e2e.sh -> 19/19 checks PASS + 3 MECH-PASS:
+- ./scripts/e2e.sh -> 25/25 checks PASS + 3 MECH-PASS:
   - full mount/unmount pipeline, RC port from tailed log, read/write, VFS flush
+  - adoption via second manager (pid match) - executes findRclonePids live
   - busy unmount: phase stays .mounted, lastError set, rclone alive, volume still mounted
-  - foreign volume: mount fails cleanly, foreign mount NOT unmounted, foreign process NOT killed
+  - foreign volume: mount fails cleanly, foreign mount NOT unmounted, foreign process
+    NOT killed, reconcileAtLaunch reports failed (not adopted)
   - MECH: pipe-stdio rclone dies after parent exit (hazard avoided by design);
-    null-stdio + --log-file survives (mounts survive app quit); log file carries parseable notices
+    null-stdio + --log-file survives (mounts survive app quit); log file carries
+    parseable notices
 
 ## Verified ground-truth facts (live experiments, rclone 1.68.2, macOS 26.3)
 Unchanged from previous cycles: unprivileged kext-less rclone nfsmount; diskutil-first

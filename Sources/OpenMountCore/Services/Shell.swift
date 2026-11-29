@@ -276,6 +276,12 @@ final class LogFileTail: @unchecked Sendable {
         lineHandler = onLine
         handle.readabilityHandler = { [weak self] handle in
             guard let self else { return }
+            self.lock.lock()
+            if self.stopped {
+                self.lock.unlock()
+                return
+            }
+            self.lock.unlock()
             let chunk = handle.availableData
             // Empty data does NOT mean EOF for a growing file: the writer
             // holds the file open and more data may arrive later.

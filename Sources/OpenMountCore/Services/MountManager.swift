@@ -291,8 +291,17 @@ final class MountManager: ObservableObject {
         if current.isMountedLike {
             await unmount(drive, force: force)
         }
+        // Only force-clean a path that is actually ours: a foreign volume
+        // occupying the drive's path must survive drive deletion untouched.
         if await rclone.isMounted(path: drive.mountPath) {
-            _ = try? await rclone.unmountVolume(at: drive.mountPath, force: true)
+            var ownsLiveMount = current.isMountedLike
+            if !ownsLiveMount {
+                let pids = await rclone.findRclonePids(drive: drive)
+                ownsLiveMount = !pids.isEmpty
+            }
+            if ownsLiveMount {
+                _ = try? await rclone.unmountVolume(at: drive.mountPath, force: true)
+            }
         }
         try await rclone.configDelete(name: drive.remoteName)
         if let cryptRemote = drive.cryptRemoteName {

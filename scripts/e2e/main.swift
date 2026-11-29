@@ -87,6 +87,16 @@ struct E2ERunner {
             check(propagated, "written file flushed to the underlying storage")
         }
 
+        // 4b. Adoption regression (gate cycle 2): a SECOND manager sharing
+        // the same store/rclone must adopt our live mount via pgrep
+        // signature matching: .mounted, external, same pid.
+        let adopter = MountManager(store: store, rclone: rclone, dependencies: dependencies)
+        await adopter.reconcileAtLaunch()
+        let adopted = adopter.runtime(for: drive.id)
+        check(adopted.phase == .mounted, "second manager adopts the live mount")
+        check(adopted.isExternal, "adopted mount is marked external")
+        check(adopted.pid == runtime.pid, "adopted pid matches the live rclone pid")
+
         // 5. Busy-unmount regression (gate finding F1): a held-open file must
         // keep the drive .mounted with a warning, never kill rclone.
         let heldPath = mountPoint.appendingPathComponent("held-open.txt")
@@ -160,6 +170,19 @@ struct E2ERunner {
             let foreignStillMounted = await rclone.isMounted(path: mountPoint.path)
             check(foreignStillMounted, "the foreign volume was NOT unmounted by the failed mount")
             check(foreign.isRunning, "the foreign rclone process was NOT killed by the failed mount")
+
+            // 8. Reconciliation regression (gate cycle 2): a foreign volume
+            // at a drive's path must NOT be adopted; reconcileAtLaunch has
+            // to report the drive as failed with no pid and no external flag.
+            await mounts.reconcileAtLaunch()
+            let reconciled = mounts.runtime(for: drive.id)
+            if case .failed = reconciled.phase {
+                check(true, "reconcile reports a foreign occupant as failed")
+            } else {
+                check(false, "reconcile must not adopt a foreign volume (got \(reconciled.phase))")
+            }
+            check(reconciled.pid == nil, "reconciled foreign-occupied drive has no pid")
+            check(!reconciled.isExternal, "reconciled foreign-occupied drive is not external")
 
             _ = try? await rclone.unmountVolume(at: mountPoint.path, force: true)
             _ = await foreign.exitStatus(timeout: 10)
