@@ -72,10 +72,32 @@ Repo: personal/skymount (own git repo, no remote yet). Deliverables: 6 modules p
   toolchain installed by me (CLT pre-existing).
 
 ## Status
-- [x] env recon + fact verification (all above live-tested)
-- [ ] gpt-planner gate (risk-gated: credentials + process exec + privileged helper)
-- [ ] code: Utilities, Models, Persistence, Services, Views, App, Tests
-- [ ] swift build + swift test green
-- [ ] make app bundle + codesign
+- [x] env recon + fact verification (all live-tested)
+- [x] gpt-planner gate: START attempt 1 worker died w/o result (unavailable/transient/retryable, rawDirKept=false);
+      retry START gate_id a13906437f2afc73 (state dir verified on disk) - COLLECT pending
+- [x] code: Utilities, Models, Persistence, Services, Views, App, Tests
+- [x] swiftc direct build green (0 errors; SwiftPM manifest compiler broken on this CLT:
+      libPackageDescription.dylib exports zero Package init symbols -> scripts/build.sh)
+- [x] tests: 33/33 pass via Swift Testing standalone runner (scripts/test.sh; CLT has no XCTest;
+      macro plugin at usr/lib/swift/host/plugins/testing/libTestingMacros.dylib; needs 2 rpaths)
+- [x] make app bundle + ad-hoc codesign + launch smoke (exit 124 = alive)
+- [x] E2E (scripts/e2e.sh): 11/11 checks - real MountManager mount/unmount cycle vs real rclone
+- [x] self-critique pass: fixed 4 defects (stale-mount cleanup on failed mount, deleteDrive busy
+      guard, mountpoint-is-file check, LiveProcess timeout scope-exit deadlock)
+- [x] initial commit 4c68e13 (5475 lines, 34 files); no remote configured (local only)
+- [ ] gpt-planner COLLECT -> plan verdict
 - [ ] gpt-reviewer gate on final diff
-- [ ] commits + final report
+- [ ] final report to user
+
+## Gotchas discovered (for memory_save at completion)
+- CLT 6.3.3 (macOS 26.3): SwiftPM manifest compiles fail with undefined Package.__allocating_init
+  (ManifestAPI dylib mismatch). Direct swiftc with SDK works fine. XCTest absent, Swift Testing
+  present with __swiftPMEntryPoint(passing:) entry + macro plugin + rpath needs.
+- URL.resolvingSymlinksInPath does NOT resolve /tmp on macOS 26; realpath(3) needed.
+- macOS 26.3 /Volumes is root:wheel 755 (not user-writable).
+- rclone config create rejects values with \n (no key_pem inlining); sftp key_file (path) works.
+- rclone authorize ignores env/config custom client ids; always built-in client.
+- withTaskGroup: un-awaited child task errors are DISCARDED at scope exit; exit-wait tasks in a
+  group deadlock scope exit for SIGTERM-ignoring processes -> use polling child tasks instead.
+- .completeFileUntilFirstAccess missing from Data.WritingOptions in this SDK.
+

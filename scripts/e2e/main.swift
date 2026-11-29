@@ -1,0 +1,117 @@
+import Foundation
+
+// End-to-end exercise of the app's own mount pipeline against the real
+// rclone binary on this machine. Compiled with the OpenMountCore sources
+// (no test framework): see scripts/e2e.sh.
+
+@MainActor
+struct E2ERunner {
+    static func run() async -> Int32 {
+        var failures: [String] = []
+        func check(_ condition: Bool, _ label: String) {
+            print(condition ? "PASS: \(label)" : "FAIL: \(label)")
+            if !condition { failures.append(label) }
+        }
+
+        let fm = FileManager.default
+        let workRoot = fm.temporaryDirectory.appendingPathComponent("om-e2e-\(UUID().uuidString)", isDirectory: true)
+        let appSupport = workRoot.appendingPathComponent("appsupport", isDirectory: true)
+        let sourceDir = workRoot.appendingPathComponent("src", isDirectory: true)
+        let mountPoint = workRoot.appendingPathComponent("mnt", isDirectory: true)
+        do {
+            try fm.createDirectory(at: appSupport, withIntermediateDirectories: true)
+            try fm.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+            try fm.createDirectory(at: mountPoint, withIntermediateDirectories: true)
+            try "seed".data(using: .utf8)!.write(to: sourceDir.appendingPathComponent("seed.txt"))
+        } catch {
+            print("FAIL: test setup - \(error)")
+            return 1
+        }
+        defer { try? fm.removeItem(at: workRoot) }
+
+        // 1. Service graph, exactly as the app builds it.
+        let store = ConfigStore(directory: appSupport)
+        let dependencies = DependencyManager(directory: appSupport)
+        let rclone = RcloneService(configURL: appSupport.appendingPathComponent("rclone.conf"))
+        let mounts = MountManager(store: store, rclone: rclone, dependencies: dependencies)
+
+        await dependencies.refresh()
+        await rclone.updateBinary(dependencies.rcloneURL)
+        check(dependencies.rcloneState.isOK, "rclone detected (\(String(describing: dependencies.rcloneURL?.path)))")
+
+        // 2. Remote creation through the app's config CRUD path.
+        do {
+            try await rclone.configCreate(name: "e2esrc", type: "alias", parameters: ["remote": sourceDir.path])
+        } catch {
+            print("FAIL: config create - \(error.localizedDescription)")
+            return 1
+        }
+
+        // 3. Drive model + mount through the app's MountManager.
+        var drive = CloudDrive(name: "E2E Drive", remoteName: "e2esrc", provider: .s3, mountPath: mountPoint.path)
+        drive.mountAtLogin = false
+        store.upsert(drive)
+        await mounts.mount(drive)
+
+        let mountDeadline = Date().addingTimeInterval(35)
+        while Date() < mountDeadline && mounts.phase(for: drive.id) != .mounted {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+        check(mounts.phase(for: drive.id) == .mounted, "drive reaches .mounted phase")
+
+        let runtime = mounts.runtime(for: drive.id)
+        check(runtime.rcPort != nil, "rc port parsed from mount log (got \(String(describing: runtime.rcPort)))")
+        check(runtime.backend == .nfs, "backend resolved to nfs")
+        if let pid = runtime.pid {
+            check(Shell.processAlive(pid: pid), "rclone process alive while mounted (pid \(pid))")
+        }
+
+        // 4. Read + write through the mounted volume.
+        let seeded = mountPoint.appendingPathComponent("seed.txt")
+        check(fm.fileExists(atPath: seeded.path), "existing file visible through the mount")
+
+        let written = mountPoint.appendingPathComponent("written-by-e2e.txt")
+        let wrote = (try? "hello from e2e".data(using: .utf8)!.write(to: written)) != nil
+        check(wrote, "file write through the mount accepted")
+        if wrote {
+            // VFS write-back default is 5 s.
+            let flushDeadline = Date().addingTimeInterval(20)
+            var propagated = false
+            while Date() < flushDeadline {
+                if fm.fileExists(atPath: sourceDir.appendingPathComponent("written-by-e2e.txt").path) {
+                    propagated = true
+                    break
+                }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+            check(propagated, "written file flushed to the underlying storage")
+        }
+
+        // 5. Unmount through the app's safe order.
+        await mounts.unmount(drive)
+        let unmountDeadline = Date().addingTimeInterval(20)
+        while Date() < unmountDeadline && mounts.phase(for: drive.id) == .unmounting {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+        check(mounts.phase(for: drive.id) == .unmounted, "drive returns to .unmounted phase")
+
+        let tableStillHasMount = await rclone.isMounted(path: mountPoint.path)
+        check(!tableStillHasMount, "mount table entry gone after unmount")
+
+        if let pid = runtime.pid {
+            let exitDeadline = Date().addingTimeInterval(10)
+            var alive = true
+            while Date() < exitDeadline {
+                if !Shell.processAlive(pid: pid) { alive = false; break }
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+            check(!alive, "rclone process exited by itself after unmount")
+        }
+
+        print(failures.isEmpty ? "E2E: ALL CHECKS PASSED" : "E2E: \(failures.count) CHECK(S) FAILED")
+        return failures.isEmpty ? 0 : 1
+    }
+}
+
+let e2eExitCode = await E2ERunner.run()
+exit(e2eExitCode)
