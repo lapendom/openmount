@@ -81,10 +81,14 @@ Repo: personal/skymount (own git repo, no remote yet). Deliverables: 6 modules p
 - [x] gpt-planner gate: GATE-UNAVAILABLE after 2 attempts (silent worker death; then watchdog
       SIGTERM exit 143 at 15-min cap while actively working - 768KB events, no result).
       Escalated to user in final report per fail-closed protocol.
-- [x] gpt-reviewer gate: STARTED cd41c7e143681cbd (dir verified on disk), 20-min window,
-      reading repo + evidence file. COLLECT pending.
-- [ ] reviewer verdict -> remediate blocking findings if any
-- [ ] final report to user
+- [x] gpt-reviewer gate round 1: BLOCK with F1(S1) F2(S1) F3(S2) F4(S2) F5(S2) + notes.
+      ALL remediated in commit b08f39d (F1 phase/lastError + local-spawn rollback;
+      F2 null-stdio + --log-file + LogFileTail + MECH e2e checks; F3 argv-signature
+      pid matching + re-verify before signals; F4 single-flight healthCheck; F5 RC
+      creds via env). 37/37 tests, 11/11 e2e, 3/3 MECH checks green after fixes.
+      Evidence moved into repo (.omo/gate-evidence.md) to fix external_directory.
+- [x] reviewer remediation gate dispatched (cycle 1 of 2)
+- [ ] reviewer round-2 verdict -> PASS then final report; BLOCK then remediate once more
 
 
 ## Gotchas discovered (for memory_save at completion)

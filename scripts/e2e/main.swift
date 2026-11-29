@@ -87,7 +87,22 @@ struct E2ERunner {
             check(propagated, "written file flushed to the underlying storage")
         }
 
-        // 5. Unmount through the app's safe order.
+        // 5. Busy-unmount regression (gate finding F1): a held-open file must
+        // keep the drive .mounted with a warning, never kill rclone.
+        let heldPath = mountPoint.appendingPathComponent("held-open.txt")
+        FileManager.default.createFile(atPath: heldPath.path, contents: Data("held".utf8))
+        let heldFile: FileHandle? = try? FileHandle(forWritingTo: heldPath)
+        await mounts.unmount(drive)
+        check(mounts.phase(for: drive.id) == .mounted, "busy unmount keeps the .mounted phase")
+        check(mounts.runtime(for: drive.id).lastError != nil, "busy unmount surfaces a warning (lastError)")
+        if let pid = runtime.pid {
+            check(Shell.processAlive(pid: pid), "rclone stays alive after a busy (failed) unmount")
+        }
+        let busyMountStillThere = await rclone.isMounted(path: mountPoint.path)
+        check(busyMountStillThere, "the volume itself stays mounted while busy")
+        try? heldFile?.close()
+
+        // 6. Unmount through the app's safe order.
         await mounts.unmount(drive)
         let unmountDeadline = Date().addingTimeInterval(20)
         while Date() < unmountDeadline && mounts.phase(for: drive.id) == .unmounting {
@@ -106,6 +121,50 @@ struct E2ERunner {
                 try? await Task.sleep(nanoseconds: 200_000_000)
             }
             check(!alive, "rclone process exited by itself after unmount")
+        }
+
+        // 7. Foreign-volume regression (gate finding, round 2): a volume the
+        // app does not own occupies the drive's mount path. mount() must
+        // fail cleanly and NEVER unmount the foreign volume.
+        try? fm.createDirectory(atPath: mountPoint.path, withIntermediateDirectories: true)
+        let foreignSource = workRoot.appendingPathComponent("foreign-src", isDirectory: true)
+        try? fm.createDirectory(at: foreignSource, withIntermediateDirectories: true)
+        let foreign: LiveProcess?
+        do {
+            let binary = dependencies.rcloneURL ?? URL(fileURLWithPath: "/usr/local/bin/rclone")
+            foreign = try LiveProcess(
+                program: binary,
+                arguments: ["nfsmount", foreignSource.path, mountPoint.path, "--vfs-cache-mode", "full"]
+            ) { _ in }
+        } catch {
+            foreign = nil
+        }
+        if let foreign {
+            let foreignReady = Date().addingTimeInterval(15)
+            var foreignMounted = false
+            while Date() < foreignReady {
+                if await rclone.isMounted(path: mountPoint.path) {
+                    foreignMounted = true
+                    break
+                }
+                try? await Task.sleep(nanoseconds: 300_000_000)
+            }
+            check(foreignMounted, "foreign volume mounted at the drive's path (test setup)")
+
+            await mounts.mount(drive)
+            if case .failed = mounts.phase(for: drive.id) {
+                check(true, "mount against an occupied path fails cleanly")
+            } else {
+                check(false, "mount against an occupied path must fail (got \(mounts.phase(for: drive.id)))")
+            }
+            let foreignStillMounted = await rclone.isMounted(path: mountPoint.path)
+            check(foreignStillMounted, "the foreign volume was NOT unmounted by the failed mount")
+            check(foreign.isRunning, "the foreign rclone process was NOT killed by the failed mount")
+
+            _ = try? await rclone.unmountVolume(at: mountPoint.path, force: true)
+            _ = await foreign.exitStatus(timeout: 10)
+        } else {
+            check(false, "foreign mount test setup failed")
         }
 
         print(failures.isEmpty ? "E2E: ALL CHECKS PASSED" : "E2E: \(failures.count) CHECK(S) FAILED")

@@ -266,6 +266,8 @@ final class LogFileTail: @unchecked Sendable {
     private var pending = Data()
     private let lineHandler: (@Sendable (String) -> Void)
 
+    private var stopped = false
+
     init(url: URL, onLine: @escaping @Sendable (String) -> Void) throws {
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw ShellError.launchFailed(path: url.path, reason: "log file does not exist")
@@ -297,6 +299,15 @@ final class LogFileTail: @unchecked Sendable {
     }
 
     func stop() {
+        lock.lock()
+        if stopped {
+            lock.unlock()
+            return
+        }
+        stopped = true
+        lock.unlock()
+        // Handler first, then close: a mid-flight reader callback on the
+        // handler queue finishes against an open fd, never a closed one.
         handle.readabilityHandler = nil
         try? handle.close()
     }

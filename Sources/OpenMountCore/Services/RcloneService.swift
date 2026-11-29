@@ -323,6 +323,8 @@ final class RcloneService: ObservableObject {
     /// The process gets null stdio on purpose: mounts must survive the
     /// app's death, and a broken-pipe log write would kill rclone
     /// (verified). RC credentials ride in the environment, not argv.
+    /// The tail is opened BEFORE the spawn: a failed spawn then only stops
+    /// an empty tail, never orphans a running rclone.
     func startMount(
         drive: CloudDrive,
         backend: ResolvedBackend,
@@ -338,12 +340,17 @@ final class RcloneService: ObservableObject {
         fm.createFile(atPath: logFile.path, contents: Data())
         try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: logFile.path)
 
-        let args = Self.mountArguments(drive: drive, backend: backend, configPath: configURL.path, logFile: logFile.path)
-        let environment = ["RCLONE_RC_USER": rc.user, "RCLONE_RC_PASS": rc.password]
-        Log.mount.info("Spawning rclone \(backend.rawValue) mount for \(drive.name, privacy: .public)")
-        let process = try LiveProcess(program: binary, arguments: args, environment: environment)
         let logTail = try LogFileTail(url: logFile, onLine: onLine)
-        return MountSpawn(process: process, logTail: logTail, logFile: logFile)
+        do {
+            let args = Self.mountArguments(drive: drive, backend: backend, configPath: configURL.path, logFile: logFile.path)
+            let environment = ["RCLONE_RC_USER": rc.user, "RCLONE_RC_PASS": rc.password]
+            Log.mount.info("Spawning rclone \(backend.rawValue) mount for \(drive.name, privacy: .public)")
+            let process = try LiveProcess(program: binary, arguments: args, environment: environment)
+            return MountSpawn(process: process, logTail: logTail, logFile: logFile)
+        } catch {
+            logTail.stop()
+            throw error
+        }
     }
 
     /// Waits until the mount appears in the macOS mount table. Fails fast

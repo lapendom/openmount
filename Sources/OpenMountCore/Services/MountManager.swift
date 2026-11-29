@@ -53,13 +53,15 @@ final class MountManager: ObservableObject {
     private var healthCheckInFlight = false
 
     /// Per-drive rclone log files (mode 600, truncated per mount session).
+    /// Derived from the store's directory so test harnesses stay isolated
+    /// from the real user App Support folder.
     private let logsDirectory: URL
 
     init(store: ConfigStore, rclone: RcloneService, dependencies: DependencyManager) {
         self.store = store
         self.rclone = rclone
         self.dependencies = dependencies
-        let logs = ConfigStore.defaultDirectory().appendingPathComponent("logs", isDirectory: true)
+        let logs = store.directory.appendingPathComponent("logs", isDirectory: true)
         try? FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
         try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: logs.path)
         self.logsDirectory = logs
@@ -87,6 +89,12 @@ final class MountManager: ObservableObject {
 
         updateRuntime(id) { $0.phase = .mounting; $0.logTail = []; $0.lastError = nil }
         logBuffers[id] = RingBuffer()
+
+        // Only the process spawned by THIS call may be rolled back (or its
+        // half-mount force-unmounted) in the catch below. A foreign volume
+        // occupying the mount path throws before any spawn; the catch must
+        // never touch it.
+        var spawned: LiveProcess?
 
         do {
             // Stale mount check FIRST: listing a stale NFS mount point can
@@ -116,13 +124,11 @@ final class MountManager: ObservableObject {
             let buffer = logBuffers[id] ?? RingBuffer()
             let logFile = logsDirectory.appendingPathComponent("\(drive.id.uuidString).log")
 
-            // Only this call's spawn may be rolled back in the catch below;
-            // a pre-existing process must never be terminated by a failed
-            // re-mount attempt.
             let spawn = try rclone.startMount(drive: drive, backend: backend, rc: rc, logFile: logFile) { line in
                 buffer.append(line)
                 ports.consume(line: line)
             }
+            spawned = spawn.process
             processes[id] = spawn.process
             logTails[id] = spawn.logTail
             rcCredentials[id] = rc
@@ -144,18 +150,26 @@ final class MountManager: ObservableObject {
             installExitWatcher(for: drive)
             installStatsPoller(for: drive)
         } catch {
-            // Roll back only what THIS call started.
-            if let process = processes[id] {
+            // Roll back only what THIS call started. A foreign volume at
+            // the mount path (USB disk, DMG, share) must never be unmounted
+            // by us; it is indistinguishable from "not ours" only until we
+            // spawned, so the force-unmount is gated on our own spawn.
+            if let process = spawned {
                 if process.isRunning {
                     process.terminate()
                     _ = await process.exitStatus(timeout: 5)
                 }
+                // The mount may have appeared between the timeout and the
+                // kill; a terminated rclone with a live NFS mount leaves a
+                // stale entry.
+                if await rclone.isMounted(path: drive.mountPath) {
+                    _ = try? await rclone.unmountVolume(at: drive.mountPath, force: true)
+                }
+                if processes[id] === process {
+                    processes[id] = nil
+                }
+            } else {
                 processes[id] = nil
-            }
-            // The mount may have appeared between the timeout and the kill;
-            // a terminated rclone with a live NFS mount leaves a stale entry.
-            if await rclone.isMounted(path: drive.mountPath) {
-                _ = try? await rclone.unmountVolume(at: drive.mountPath, force: true)
             }
             stopWatchers(id)
             rcCredentials[id] = nil
@@ -219,9 +233,21 @@ final class MountManager: ObservableObject {
             // would let the next toggle kill a live mount.
             let stillMounted = await rclone.isMounted(path: drive.mountPath)
             if stillMounted {
-                updateRuntime(id) {
-                    $0.phase = .mounted
-                    $0.lastError = error.localizedDescription
+                // A dead server behind a live mount table entry is stale,
+                // not busy: force-clean it instead of showing a phantom
+                // "Mounted" with a dead pid.
+                let ownedAlive = processes[id]?.isRunning
+                    ?? runtime(for: id).pid.map { Shell.processAlive(pid: $0) }
+                    ?? true
+                if ownedAlive {
+                    updateRuntime(id) {
+                        $0.phase = .mounted
+                        $0.lastError = error.localizedDescription
+                    }
+                } else {
+                    _ = try? await rclone.unmountVolume(at: drive.mountPath, force: true)
+                    cleanupAfterUnmount(drive)
+                    setFailed(id, "The mount was lost while unmounting (\(error.localizedDescription))")
                 }
             } else {
                 // The volume is gone: fully torn down but marked failed.
@@ -235,14 +261,6 @@ final class MountManager: ObservableObject {
         stopWatchers(drive.id)
         processes[drive.id] = nil
         rcCredentials[drive.id] = nil
-        if let logFile = logFileURL(for: drive) {
-            try? FileManager.default.removeItem(at: logFile)
-        }
-    }
-
-    private func logFileURL(for drive: CloudDrive) -> URL? {
-        let url = logsDirectory.appendingPathComponent("\(drive.id.uuidString).log")
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
     func toggle(_ drive: CloudDrive) {
@@ -296,8 +314,10 @@ final class MountManager: ObservableObject {
     // MARK: - Launch reconciliation
 
     /// Adopts mounts that survived the app: entries in the mount table get
-    /// marked mounted; their rclone pids (found via pgrep on our config
-    /// path + the drive's argv signature) are recorded for clean unmounts.
+    /// marked mounted ONLY when their rclone process is still around
+    /// (matched via pgrep on our config path + the drive's argv signature).
+    /// A foreign volume occupying a drive's path is reported, never
+    /// adopted - ejecting it later must stay the user's decision.
     func reconcileAtLaunch() async {
         let table = await rclone.mountTable()
         for drive in store.drives {
@@ -306,13 +326,20 @@ final class MountManager: ObservableObject {
                 continue
             }
             let pids = await rclone.findRclonePids(drive: drive)
-            updateRuntime(drive.id) {
-                $0.phase = .mounted
-                $0.pid = pids.first
-                $0.isExternal = true
-                $0.startedAt = Date()
+            if let pid = pids.first {
+                updateRuntime(drive.id) {
+                    $0.phase = .mounted
+                    $0.pid = pid
+                    $0.isExternal = true
+                    $0.startedAt = Date()
+                }
+                Log.mount.info("Adopted existing mount for \(drive.name, privacy: .public) (pid \(pid))")
+            } else {
+                setFailed(
+                    drive.id,
+                    "\(drive.mountPath) is occupied by a volume that is not an OpenMount mount. Eject it in Finder (or remove the directory) and mount \(drive.name) again."
+                )
             }
-            Log.mount.info("Adopted existing mount for \(drive.name, privacy: .public) (pid \(pids.first ?? 0))")
         }
     }
 
@@ -460,6 +487,13 @@ final class MountManager: ObservableObject {
         statsPollers[id] = nil
         logTails[id]?.stop()
         logTails[id] = nil
+        // Every teardown path (unmount, mount failure, unexpected exit,
+        // health-check loss, drive deletion) goes through here: remove the
+        // drive's log file so nothing accumulates.
+        let logFile = logsDirectory.appendingPathComponent("\(id.uuidString).log")
+        if FileManager.default.fileExists(atPath: logFile.path) {
+            try? FileManager.default.removeItem(at: logFile)
+        }
     }
 
     /// Waits for an adopted (not owned) pid to exit after unmount, then
