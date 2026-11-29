@@ -154,9 +154,15 @@ metadata used by `make app` lives in `Packaging/Info.plist`.
   once the volume is unmounted. OpenMount never kills rclone while the
   mount is live (that would leave a stale NFS mount).
 - Each mount exposes rclone's remote-control API on 127.0.0.1 with
-  random per-mount basic-auth credentials. OpenMount uses it for health
-  checks, VFS cache stats in the drive list, and post-wake cache
-  refreshes. No other local process can drive your mount.
+  random per-mount basic-auth credentials, injected through environment
+  variables (never command-line arguments, which are readable via `ps`).
+  OpenMount uses the API for health checks, VFS cache stats in the drive
+  list, and post-wake cache refreshes. No other local process can drive
+  your mount.
+- Mounts log to per-drive files under
+  `~/Library/Application Support/OpenMount/logs` (mode 600, removed at
+  unmount) and run with null stdio on purpose: this is what lets them
+  survive the app quitting.
 - Quitting OpenMount leaves mounts running by default (like real
   external drives); relaunching adopts them again. "Unmount all drives
   when OpenMount quits" is available in Settings.
@@ -187,7 +193,8 @@ metadata used by `make app` lives in `Packaging/Info.plist`.
   appear briefly in process listings (`ps`) of your own user session.
   If that matters for your threat model, create the remote manually with
   `rclone config` and point OpenMount at the custom rclone path in
-  Settings.
+  Settings. Mount-time credentials (the per-mount RC API auth) are never
+  in argv: they ride in environment variables.
 - Custom OAuth client IDs: `rclone authorize` always uses rclone's
   built-in client. Custom clients require manual setup
   (`rclone config create ... client_id ... client_secret ...` followed by
@@ -230,10 +237,10 @@ OpenMount requires macOS 13. Current rclone releases require macOS 12+.
 ## Development
 
 ```bash
-make test   # 36 tests: mount command contract, output parsers (validated
+make test   # 37 tests: mount command contract, output parsers (validated
             # against real rclone 1.68 output), config store round-trip and
             # migration, process engine (spawn, timeout-kill, streaming),
-            # privilege-escaping contract
+            # privilege-escaping contract, argv-signature pid matching
 ```
 
 For the full end-to-end pipeline check (real rclone, real mount/unmount
