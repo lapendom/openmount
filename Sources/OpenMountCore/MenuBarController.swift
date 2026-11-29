@@ -1,0 +1,97 @@
+import SwiftUI
+import Combine
+import AppKit
+
+/// Owns the NSStatusItem, the NSPopover hosting the SwiftUI menu bar view,
+/// and the right-click menu. The icon reflects overall mount health.
+@MainActor
+final class MenuBarController: NSObject, NSMenuDelegate {
+    private let statusItem: NSStatusItem
+    private let popover = NSPopover()
+    private let mounts: MountManager
+    private var cancellable: AnyCancellable?
+
+    init(mounts: MountManager, popoverContent: NSViewController) {
+        self.mounts = mounts
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        super.init()
+
+        if let button = statusItem.button {
+            button.image = NSImage(systemSymbolName: "externaldrive", accessibilityDescription: "OpenMount")
+            button.action = #selector(statusItemClicked)
+            button.target = self
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        }
+
+        popover.behavior = .transient
+        popover.animates = true
+        popover.contentViewController = popoverContent
+
+        cancellable = mounts.$runtimes
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.updateIcon() }
+        updateIcon()
+    }
+
+    // MARK: Icon
+
+    private func updateIcon() {
+        guard let button = statusItem.button else { return }
+        let symbolName: String
+        if mounts.runtimes.values.contains(where: { runtime in
+            if case .failed = runtime.phase { return true }
+            return false
+        }) {
+            symbolName = "externaldrive.badge.exclamationmark"
+        } else if mounts.runtimes.values.contains(where: { $0.phase == .mounted }) {
+            symbolName = "externaldrive.fill"
+        } else {
+            symbolName = "externaldrive"
+        }
+        button.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "OpenMount")
+    }
+
+    // MARK: Interactions
+
+    @objc private func statusItemClicked() {
+        if let event = NSApp.currentEvent, event.type == .rightMouseUp {
+            showMenu()
+        } else {
+            togglePopover()
+        }
+    }
+
+    private func togglePopover() {
+        if popover.isShown {
+            popover.performClose(nil)
+        } else if let button = statusItem.button {
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        }
+    }
+
+    private func showMenu() {
+        let menu = NSMenu()
+        menu.addItem(withTitle: "About OpenMount", action: #selector(showAbout), keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Quit OpenMount", action: #selector(quit), keyEquivalent: "q")
+        for item in menu.items {
+            item.target = self
+        }
+        menu.delegate = self
+        statusItem.menu = menu
+        statusItem.button?.performClick(nil)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        // Reset so left-click goes back to toggling the popover.
+        statusItem.menu = nil
+    }
+
+    @objc private func showAbout() {
+        NSApp.orderFrontStandardAboutPanel(nil)
+    }
+
+    @objc private func quit() {
+        NSApp.terminate(nil)
+    }
+}

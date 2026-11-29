@@ -1,0 +1,106 @@
+import Testing
+import Foundation
+
+/// Exercises the real process engine on this machine (no mocks):
+/// output capture, exit codes, timeout-kill behavior, line streaming.
+@Suite
+struct ShellTests {
+    @Test func runEchoCapturesOutput() async throws {
+        let outcome = try await Shell.run("/usr/bin/printf", ["%s\n%s", "hello", "world"], timeout: 10)
+        #expect(outcome.exitCode == 0)
+        #expect(outcome.stdout == "hello\nworld")
+    }
+
+    @Test func runReportsNonZeroExit() async throws {
+        let outcome = try await Shell.run("/usr/bin/false", [], timeout: 10)
+        #expect(outcome.exitCode != 0)
+        #expect(!outcome.succeeded)
+    }
+
+    @Test func runMissingBinaryThrows() async {
+        do {
+            _ = try await Shell.run("/nonexistent/definitely-missing-binary", [], timeout: 5)
+            Issue.record("expected launchFailed")
+        } catch let error as ShellError {
+            guard case .launchFailed = error else {
+                Issue.record("wrong error: \(error)")
+                return
+            }
+        } catch {
+            Issue.record("wrong error type: \(error)")
+        }
+    }
+
+    @Test func timeoutKillsLongRunningProcess() async {
+        do {
+            // 10s sleep with a 0.5s timeout must throw after killing the child.
+            _ = try await Shell.run("/bin/sleep", ["10"], timeout: 0.5)
+            Issue.record("expected timedOut")
+        } catch let error as ShellError {
+            guard case .timedOut = error else {
+                Issue.record("wrong error: \(error)")
+                return
+            }
+        } catch {
+            Issue.record("wrong error type: \(error)")
+        }
+    }
+
+    @Test func liveProcessStreamsLinesAndExits() async throws {
+        let collected = LockedLines()
+        let process = try LiveProcess(
+            program: URL(fileURLWithPath: "/usr/bin/printf"),
+            arguments: ["%s\n%s\n", "line1", "line2"]
+        ) { line in
+            collected.append(line)
+        }
+        let code = await process.exitStatus(timeout: 10)
+        #expect(code == 0)
+        // Pipe readers may deliver trailing lines just after exit.
+        for _ in 0..<20 {
+            if collected.lines.count >= 2 { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        #expect(collected.lines == ["line1", "line2"])
+    }
+
+    @Test func liveProcessForceKill() async throws {
+        let process = try LiveProcess(
+            program: URL(fileURLWithPath: "/bin/sleep"),
+            arguments: ["30"]
+        ) { _ in }
+        #expect(process.isRunning)
+        process.forceKill()
+        let code = await process.exitStatus(timeout: 5)
+        #expect(code != 0)
+        #expect(!process.isRunning)
+    }
+
+    @Test func ringBufferCapsCapacity() {
+        let buffer = RingBuffer(capacity: 5)
+        for index in 0..<20 {
+            buffer.append("line \(index)")
+        }
+        #expect(buffer.snapshot.count == 5)
+        #expect(buffer.snapshot.last == "line 19")
+    }
+
+    @Test func volumeNameUniquenessHelper() {
+        // Guard rails for the /Volumes surface: no separators, no leading dot.
+        #expect(!VolumeNameSanitizer.sanitize("weird/name").contains("/"))
+        #expect(!VolumeNameSanitizer.sanitize("weird:name").contains(":"))
+        #expect(!VolumeNameSanitizer.sanitize(".DS_Store").hasPrefix("."))
+    }
+}
+
+/// Thread-safe line collector for streaming assertions.
+final class LockedLines: @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var lines: [String] = []
+
+    func append(_ line: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        lines.append(line)
+    }
+}
