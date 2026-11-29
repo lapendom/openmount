@@ -31,8 +31,9 @@ final class PortHolder: @unchecked Sendable {
 /// - Unmount ALWAYS runs `diskutil unmount` first; rclone exits by itself
 ///   once the volume is unmounted. Killing rclone first would leave a stale
 ///   NFS mount.
-/// - rclone processes intentionally survive app termination; the next launch
-///   adopts them (reconcileAtLaunch).
+/// - rclone processes survive app termination: mounts log to per-drive
+///   files (not pipes), stdio is /dev/null, and the next launch adopts
+///   them (reconcileAtLaunch).
 @MainActor
 final class MountManager: ObservableObject {
     @Published private(set) var runtimes: [UUID: DriveRuntime] = [:]
@@ -43,16 +44,25 @@ final class MountManager: ObservableObject {
     private let dependencies: DependencyManager
 
     private var processes: [UUID: LiveProcess] = [:]
+    private var logTails: [UUID: LogFileTail] = [:]
     private var rcCredentials: [UUID: RCCredentials] = [:]
     private var logBuffers: [UUID: RingBuffer] = [:]
     private var expectedExit: Set<UUID> = []
     private var exitWatchers: [UUID: Task<Void, Never>] = [:]
     private var statsPollers: [UUID: Task<Void, Never>] = [:]
+    private var healthCheckInFlight = false
+
+    /// Per-drive rclone log files (mode 600, truncated per mount session).
+    private let logsDirectory: URL
 
     init(store: ConfigStore, rclone: RcloneService, dependencies: DependencyManager) {
         self.store = store
         self.rclone = rclone
         self.dependencies = dependencies
+        let logs = ConfigStore.defaultDirectory().appendingPathComponent("logs", isDirectory: true)
+        try? FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: logs.path)
+        self.logsDirectory = logs
     }
 
     func runtime(for id: UUID) -> DriveRuntime {
@@ -75,35 +85,54 @@ final class MountManager: ObservableObject {
             return
         }
 
-        updateRuntime(id) { $0.phase = .mounting; $0.logTail = [] }
+        updateRuntime(id) { $0.phase = .mounting; $0.logTail = []; $0.lastError = nil }
         logBuffers[id] = RingBuffer()
 
         do {
-            let backend = drive.backend.resolved
-            try await ensureMountPoint(at: drive.mountPath)
-
+            // Stale mount check FIRST: listing a stale NFS mount point can
+            // block, so never touch the path before we know the target is
+            // clean (reviewer hardening).
             if await rclone.isMounted(path: drive.mountPath) {
                 throw RcloneError.unexpectedMountState(
                     "Something is already mounted at \(drive.mountPath). If this is a leftover OpenMount mount, relaunch the app to adopt it, or eject it in Finder."
                 )
             }
 
+            // Defensive: a process we still own from a previous attempt
+            // must not be alive when starting a new mount. If it somehow
+            // is, clean it up WITHOUT unmounting anything (the mount table
+            // is clean at this point).
+            if let owned = processes[id], owned.isRunning {
+                owned.terminate()
+                _ = await owned.exitStatus(timeout: 5)
+                processes[id] = nil
+            }
+
+            try await ensureMountPoint(at: drive.mountPath)
+
+            let backend = drive.backend.resolved
             let rc = RCCredentials.random()
             let ports = PortHolder()
             let buffer = logBuffers[id] ?? RingBuffer()
-            let process = try rclone.startMountProcess(drive: drive, backend: backend, rc: rc) { line in
+            let logFile = logsDirectory.appendingPathComponent("\(drive.id.uuidString).log")
+
+            // Only this call's spawn may be rolled back in the catch below;
+            // a pre-existing process must never be terminated by a failed
+            // re-mount attempt.
+            let spawn = try rclone.startMount(drive: drive, backend: backend, rc: rc, logFile: logFile) { line in
                 buffer.append(line)
                 ports.consume(line: line)
             }
-            processes[id] = process
+            processes[id] = spawn.process
+            logTails[id] = spawn.logTail
             rcCredentials[id] = rc
             updateRuntime(id) {
-                $0.pid = process.pid
+                $0.pid = spawn.process.pid
                 $0.backend = backend
                 $0.isExternal = false
             }
 
-            try await rclone.waitForMount(path: drive.mountPath, process: process, timeout: 30)
+            try await rclone.waitForMount(path: drive.mountPath, process: spawn.process, timeout: 30)
 
             updateRuntime(id) {
                 $0.phase = .mounted
@@ -115,10 +144,12 @@ final class MountManager: ObservableObject {
             installExitWatcher(for: drive)
             installStatsPoller(for: drive)
         } catch {
-            // Roll back the half-started mount.
+            // Roll back only what THIS call started.
             if let process = processes[id] {
-                process.terminate()
-                _ = await process.exitStatus(timeout: 5)
+                if process.isRunning {
+                    process.terminate()
+                    _ = await process.exitStatus(timeout: 5)
+                }
                 processes[id] = nil
             }
             // The mount may have appeared between the timeout and the kill;
@@ -126,8 +157,8 @@ final class MountManager: ObservableObject {
             if await rclone.isMounted(path: drive.mountPath) {
                 _ = try? await rclone.unmountVolume(at: drive.mountPath, force: true)
             }
-            rcCredentials[id] = nil
             stopWatchers(id)
+            rcCredentials[id] = nil
             setFailed(id, error.localizedDescription)
         }
     }
@@ -168,31 +199,50 @@ final class MountManager: ObservableObject {
                     _ = await process.exitStatus(timeout: 3)
                 }
             } else if let pid = runtime(for: id).pid {
-                await waitForExternalExit(pid: pid)
+                await waitForExternalExit(drive: drive, pid: pid)
             }
 
-            stopWatchers(id)
-            processes[id] = nil
-            rcCredentials[id] = nil
+            cleanupAfterUnmount(drive)
             updateRuntime(id) {
                 $0.phase = .unmounted
                 $0.pid = nil
                 $0.rcPort = nil
                 $0.isExternal = false
                 $0.cacheBytes = nil
+                $0.lastError = nil
             }
             removeMountPointIfCustom(drive)
         } catch {
+            // F1 invariant: if the volume is still mounted, the drive STAYS
+            // mounted (rclone stays alive, watchers stay installed) and the
+            // failure is surfaced as a warning, never as a phase flip that
+            // would let the next toggle kill a live mount.
             let stillMounted = await rclone.isMounted(path: drive.mountPath)
             if stillMounted {
-                updateRuntime(id) { $0.phase = .mounted }
-                setFailed(id, error.localizedDescription)
+                updateRuntime(id) {
+                    $0.phase = .mounted
+                    $0.lastError = error.localizedDescription
+                }
             } else {
-                stopWatchers(id)
-                processes[id] = nil
+                // The volume is gone: fully torn down but marked failed.
+                cleanupAfterUnmount(drive)
                 setFailed(id, error.localizedDescription)
             }
         }
+    }
+
+    private func cleanupAfterUnmount(_ drive: CloudDrive) {
+        stopWatchers(drive.id)
+        processes[drive.id] = nil
+        rcCredentials[drive.id] = nil
+        if let logFile = logFileURL(for: drive) {
+            try? FileManager.default.removeItem(at: logFile)
+        }
+    }
+
+    private func logFileURL(for drive: CloudDrive) -> URL? {
+        let url = logsDirectory.appendingPathComponent("\(drive.id.uuidString).log")
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
     func toggle(_ drive: CloudDrive) {
@@ -246,8 +296,8 @@ final class MountManager: ObservableObject {
     // MARK: - Launch reconciliation
 
     /// Adopts mounts that survived the app: entries in the mount table get
-    /// marked mounted; their rclone pids (found via pgrep on our config path
-    /// + mount point) are recorded for clean unmounts.
+    /// marked mounted; their rclone pids (found via pgrep on our config
+    /// path + the drive's argv signature) are recorded for clean unmounts.
     func reconcileAtLaunch() async {
         let table = await rclone.mountTable()
         for drive in store.drives {
@@ -255,7 +305,7 @@ final class MountManager: ObservableObject {
             guard table.contains(where: { $0.mountPoint == drive.mountPath || $0.mountPoint == normalized }) else {
                 continue
             }
-            let pids = await rclone.findRclonePids(configPath: rclone.configURL.path, mountPath: drive.mountPath)
+            let pids = await rclone.findRclonePids(drive: drive)
             updateRuntime(drive.id) {
                 $0.phase = .mounted
                 $0.pid = pids.first
@@ -287,7 +337,13 @@ final class MountManager: ObservableObject {
 
     /// Verifies every "mounted" drive is actually alive; remounts login
     /// drives that died during sleep/offline; refreshes caches of survivors.
+    /// Single-flight: wake and network events can fire in quick succession,
+    /// and overlapping passes could double-mount (reviewer hardening).
     private func healthCheck() async {
+        guard !healthCheckInFlight else { return }
+        healthCheckInFlight = true
+        defer { healthCheckInFlight = false }
+
         for drive in store.drives {
             let id = drive.id
             guard phase(for: id) == .mounted else { continue }
@@ -298,6 +354,10 @@ final class MountManager: ObservableObject {
                     process.terminate()
                     _ = await process.exitStatus(timeout: 5)
                     processes[id] = nil
+                }
+                // The terminate may itself have left a stale entry.
+                if await rclone.isMounted(path: drive.mountPath) {
+                    _ = try? await rclone.unmountVolume(at: drive.mountPath, force: true)
                 }
                 rcCredentials[id] = nil
                 if drive.mountAtLogin && store.settings.remountOnWake {
@@ -398,23 +458,33 @@ final class MountManager: ObservableObject {
         exitWatchers[id] = nil
         statsPollers[id]?.cancel()
         statsPollers[id] = nil
+        logTails[id]?.stop()
+        logTails[id] = nil
     }
 
     /// Waits for an adopted (not owned) pid to exit after unmount, then
-    /// escalates to SIGTERM/SIGKILL.
-    private func waitForExternalExit(pid: Int32) async {
+    /// escalates to SIGTERM/SIGKILL. Re-verifies ownership before every
+    /// signal: pids get recycled, and a wrong guess would kill another
+    /// drive's live rclone (reviewer hardening).
+    private func waitForExternalExit(drive: CloudDrive, pid: Int32) async {
         let deadline = Date().addingTimeInterval(10)
         while Date() < deadline {
             if !Shell.processAlive(pid: pid) { return }
             try? await Task.sleep(nanoseconds: 500_000_000)
         }
-        Shell.signal(pid: pid, SIGTERM)
-        let killDeadline = Date().addingTimeInterval(3)
-        while Date() < killDeadline {
-            if !Shell.processAlive(pid: pid) { return }
-            try? await Task.sleep(nanoseconds: 300_000_000)
+        var owners = await rclone.findRclonePids(drive: drive)
+        if owners.contains(pid) {
+            Shell.signal(pid: pid, SIGTERM)
+            let killDeadline = Date().addingTimeInterval(3)
+            while Date() < killDeadline {
+                if !Shell.processAlive(pid: pid) { return }
+                try? await Task.sleep(nanoseconds: 300_000_000)
+            }
+            owners = await rclone.findRclonePids(drive: drive)
+            if owners.contains(pid) {
+                Shell.signal(pid: pid, SIGKILL)
+            }
         }
-        Shell.signal(pid: pid, SIGKILL)
     }
 
     // MARK: - Runtime state plumbing

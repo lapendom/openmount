@@ -248,13 +248,16 @@ final class RcloneService: ObservableObject {
     /// FUSE: `rclone --config <conf> mount <remote> <path> ...`
     ///
     /// Both run in the FOREGROUND (no --daemon): OpenMount owns the process
-    /// lifecycle. Each mount gets its own RC server on a random loopback
-    /// port with random basic-auth credentials.
+    /// lifecycle. Mounts log to a per-drive FILE (not pipes: a broken-pipe
+    /// write after app quit kills rclone with SIGPIPE and leaves a stale
+    /// NFS mount) and get their own RC server on a random loopback port.
+    /// RC credentials are injected via environment variables, never argv
+    /// (argv is world-readable via ps).
     nonisolated static func mountArguments(
         drive: CloudDrive,
         backend: ResolvedBackend,
         configPath: String,
-        rc: RCCredentials
+        logFile: String
     ) -> [String] {
         var args = ["--config", configPath]
         args.append(backend == .fuse ? "mount" : "nfsmount")
@@ -284,7 +287,8 @@ final class RcloneService: ObservableObject {
         }
 
         args += ["--transfers", "4", "--checkers", "8"]
-        args += ["--rc", "--rc-addr", "127.0.0.1:0", "--rc-user", rc.user, "--rc-pass", rc.password]
+        args += ["--rc", "--rc-addr", "127.0.0.1:0"]
+        args += ["--log-file", logFile]
         args += ["--log-level", "INFO"]
 
         let extra = drive.extraArguments.split(whereSeparator: { $0 == " " || $0 == "\t" })
@@ -294,30 +298,63 @@ final class RcloneService: ObservableObject {
         return args
     }
 
+    /// Substring unique to this drive's rclone argv: the remote, the mount
+    /// point, and the volname flag that always follows it. Used to adopt
+    /// orphaned processes after app relaunch without false positives on
+    /// drive names that are prefixes of each other ("Drive" vs "Drive 2").
+    nonisolated static func processSignature(drive: CloudDrive) -> String {
+        "\(drive.mountedRemote) \(drive.mountPath) --volname"
+    }
+
     // MARK: Mount lifecycle primitives
 
-    /// Spawns the foreground rclone mount process. Every log line (stdout
-    /// and stderr merged) streams into `onLine` on a background queue.
-    func startMountProcess(
+    /// A started mount: the process (null stdio, log-file based) plus the
+    /// tail reader streaming its log lines.
+    struct MountSpawn {
+        let process: LiveProcess
+        let logTail: LogFileTail
+        let logFile: URL
+    }
+
+    /// Spawns the foreground rclone mount process and starts tailing its
+    /// log file. Log lines (including the RC port notice) stream into
+    /// `onLine` on a background queue.
+    ///
+    /// The process gets null stdio on purpose: mounts must survive the
+    /// app's death, and a broken-pipe log write would kill rclone
+    /// (verified). RC credentials ride in the environment, not argv.
+    func startMount(
         drive: CloudDrive,
         backend: ResolvedBackend,
         rc: RCCredentials,
+        logFile: URL,
         onLine: @escaping @Sendable (String) -> Void
-    ) throws -> LiveProcess {
+    ) throws -> MountSpawn {
         let binary = try requireBinary()
-        let args = Self.mountArguments(drive: drive, backend: backend, configPath: configURL.path, rc: rc)
+
+        // Fresh, private log file per mount session.
+        let fm = FileManager.default
+        try? fm.removeItem(at: logFile)
+        fm.createFile(atPath: logFile.path, contents: Data())
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: logFile.path)
+
+        let args = Self.mountArguments(drive: drive, backend: backend, configPath: configURL.path, logFile: logFile.path)
+        let environment = ["RCLONE_RC_USER": rc.user, "RCLONE_RC_PASS": rc.password]
         Log.mount.info("Spawning rclone \(backend.rawValue) mount for \(drive.name, privacy: .public)")
-        return try LiveProcess(program: binary, arguments: args, onLine: onLine)
+        let process = try LiveProcess(program: binary, arguments: args, environment: environment)
+        let logTail = try LogFileTail(url: logFile, onLine: onLine)
+        return MountSpawn(process: process, logTail: logTail, logFile: logFile)
     }
 
     /// Waits until the mount appears in the macOS mount table. Fails fast
-    /// (with the rclone stderr tail) when the process dies first.
+    /// when the process dies first (details land in the caller's log ring
+    /// buffer via the tailed log file).
     func waitForMount(path: String, process: LiveProcess, timeout: TimeInterval) async throws {
         let normalized = Self.normalizeMountPath(path)
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if !process.isRunning {
-                throw RcloneError.mountProcessDied(output: process.stderrString())
+                throw RcloneError.mountProcessDied(output: "")
             }
             if await isMountedRaw(path) { return }
             if await isMountedRaw(normalized) { return }
@@ -401,9 +438,14 @@ final class RcloneService: ObservableObject {
         return entries
     }
 
-    /// Finds rclone processes belonging to a mount (used to adopt orphans
-    /// after app relaunch). Matches our config path AND the mount point.
-    func findRclonePids(configPath: String, mountPath: String) async -> [Int32] {
+    /// Finds rclone processes belonging to a drive (used to adopt orphans
+    /// after app relaunch). Matching is anchored on the drive's argv
+    /// signature (remote + mount point + the --volname flag that follows)
+    /// plus our config path, so prefix-named drives ("Drive" vs
+    /// "Drive 2") never cross-match.
+    func findRclonePids(drive: CloudDrive) async -> [Int32] {
+        let signature = Self.processSignature(drive: drive)
+        let configPath = configURL.path
         guard let outcome = try? await Shell.run("/usr/bin/pgrep", ["-fl", "rclone"], timeout: 10) else {
             return []
         }
@@ -412,7 +454,7 @@ final class RcloneService: ObservableObject {
             let line = String(rawLine)
             guard let separator = line.firstIndex(of: " "),
                   let pid = Int32(line[..<separator]) else { continue }
-            if line.contains(configPath) && line.contains(mountPath) {
+            if line.contains(configPath) && line.contains(signature) {
                 pids.append(pid)
             }
         }

@@ -73,21 +73,19 @@ Repo: personal/skymount (own git repo, no remote yet). Deliverables: 6 modules p
 
 ## Status
 - [x] env recon + fact verification (all live-tested)
-- [x] gpt-planner gate: START attempt 1 worker died w/o result (unavailable/transient/retryable, rawDirKept=false);
-      retry START gate_id a13906437f2afc73 (state dir verified on disk) - COLLECT pending
-- [x] code: Utilities, Models, Persistence, Services, Views, App, Tests
-- [x] swiftc direct build green (0 errors; SwiftPM manifest compiler broken on this CLT:
-      libPackageDescription.dylib exports zero Package init symbols -> scripts/build.sh)
-- [x] tests: 33/33 pass via Swift Testing standalone runner (scripts/test.sh; CLT has no XCTest;
-      macro plugin at usr/lib/swift/host/plugins/testing/libTestingMacros.dylib; needs 2 rpaths)
-- [x] make app bundle + ad-hoc codesign + launch smoke (exit 124 = alive)
-- [x] E2E (scripts/e2e.sh): 11/11 checks - real MountManager mount/unmount cycle vs real rclone
-- [x] self-critique pass: fixed 4 defects (stale-mount cleanup on failed mount, deleteDrive busy
-      guard, mountpoint-is-file check, LiveProcess timeout scope-exit deadlock)
-- [x] initial commit 4c68e13 (5475 lines, 34 files); no remote configured (local only)
-- [ ] gpt-planner COLLECT -> plan verdict
-- [ ] gpt-reviewer gate on final diff
+- [x] code, build (swiftc direct, 0 errors), tests (36/36 Swift Testing), e2e (11/11),
+      app bundle + ad-hoc codesign + launch smoke, README, 4 commits (8db55cb head)
+- [x] self-critique passes: fixed 6 defects total incl. S1 PrivilegedRunner whole-command
+      shEscaping bug (would break every /Volumes admin prompt; caught by shell round-trip test)
+- [x] memory: fact + lesson saved to agentmemory
+- [x] gpt-planner gate: GATE-UNAVAILABLE after 2 attempts (silent worker death; then watchdog
+      SIGTERM exit 143 at 15-min cap while actively working - 768KB events, no result).
+      Escalated to user in final report per fail-closed protocol.
+- [x] gpt-reviewer gate: STARTED cd41c7e143681cbd (dir verified on disk), 20-min window,
+      reading repo + evidence file. COLLECT pending.
+- [ ] reviewer verdict -> remediate blocking findings if any
 - [ ] final report to user
+
 
 ## Gotchas discovered (for memory_save at completion)
 - CLT 6.3.3 (macOS 26.3): SwiftPM manifest compiles fail with undefined Package.__allocating_init

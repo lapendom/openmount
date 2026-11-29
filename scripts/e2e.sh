@@ -42,3 +42,60 @@ swiftc \
     scripts/e2e/main.swift
 
 "$OUT/e2e"
+
+# ---- Reviewer-gate mechanism checks (F2): mount survival semantics ----
+# 1. PIPE stdio must kill rclone after parent death (the failure mode the
+#    app avoids by design): proves the hazard is real and the fix matters.
+# 2. The app's actual design (null stdio + --log-file) must keep rclone
+#    alive and the mount usable after the parent exits: proves mounts
+#    survive app quit as documented.
+E2E_ROOT="$(mktemp -d /tmp/om-e2e-mech.XXXXXX)"
+mkdir -p "$E2E_ROOT/src" "$E2E_ROOT/mnt"
+
+# Check 1: pipe stdio (control - expected to die)
+python3 - "$E2E_ROOT" <<'PYEOF'
+import subprocess, sys, os
+root = sys.argv[1]
+p = subprocess.Popen(
+    ["/usr/local/bin/rclone", "nfsmount", f"{root}/src", f"{root}/mnt",
+     "--vfs-cache-mode", "full", "--log-level", "INFO"],
+    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+print(p.pid, flush=True)
+os._exit(0)
+PYEOF
+sleep 3
+PIPE_PID="$(pgrep -f "nfsmount $E2E_ROOT/src" | head -1 || true)"
+echo x > "$E2E_ROOT/mnt/trigger.txt" 2>/dev/null || true
+sleep 3
+if [ -n "$PIPE_PID" ] && kill -0 "$PIPE_PID" 2>/dev/null; then
+    echo "MECH-FAIL: pipe-stdio rclone survived (hazard not reproduced; investigate)"
+else
+    echo "MECH-PASS: pipe-stdio rclone dies after parent exit (hazard confirmed, avoided by design)"
+fi
+pkill -f "nfsmount $E2E_ROOT/src" 2>/dev/null || true
+sleep 1
+diskutil unmount "$E2E_ROOT/mnt" >/dev/null 2>&1 || true
+
+# Check 2: the app's design (null stdio + log file)
+( /usr/local/bin/rclone nfsmount "$E2E_ROOT/src" "$E2E_ROOT/mnt" \
+    --vfs-cache-mode full --log-level INFO --log-file "$E2E_ROOT/mount.log" \
+    > /dev/null 2>&1 < /dev/null & )
+sleep 3
+SURVIVE_PID="$(pgrep -f "nfsmount $E2E_ROOT/src" | head -1 || true)"
+echo y > "$E2E_ROOT/mnt/trigger.txt" && sleep 3
+if [ -n "$SURVIVE_PID" ] && kill -0 "$SURVIVE_PID" 2>/dev/null; then
+    echo "MECH-PASS: null-stdio + --log-file rclone survives parent exit (mounts survive app quit)"
+    MECH_OK=1
+else
+    echo "MECH-FAIL: null-stdio rclone died - mounts would NOT survive app quit"
+    MECH_OK=0
+fi
+grep -q "NFS Server running" "$E2E_ROOT/mount.log" && echo "MECH-PASS: log file carries the notices the app parses"
+diskutil unmount "$E2E_ROOT/mnt" >/dev/null 2>&1 || true
+pkill -f "nfsmount $E2E_ROOT/src" 2>/dev/null || true
+rm -rf "$E2E_ROOT"
+
+if [ "${MECH_OK:-0}" != "1" ]; then
+    echo "E2E: mechanism checks failed"
+    exit 1
+fi

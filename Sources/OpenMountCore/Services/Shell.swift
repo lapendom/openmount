@@ -42,13 +42,16 @@ final class ProcessWaiter: @unchecked Sendable {
         }
         handlerInstalled = true
         self.process = process
-        let alreadyExited = !process.isRunning
         lock.unlock()
 
+        // Install the handler FIRST: if the process exits between run() and
+        // attach(), setting the handler on a terminated process invokes it
+        // immediately. The isRunning check below only covers the window
+        // before the handler takes effect.
         process.terminationHandler = { [weak self] finished in
             self?.finish(finished.terminationStatus)
         }
-        if alreadyExited {
+        if !process.isRunning {
             finish(process.terminationStatus)
         }
     }
@@ -254,15 +257,68 @@ enum Shell {
     }
 }
 
-/// A long-lived subprocess (an rclone mount) that OpenMount owns from
-/// spawn to exit. All log lines from stdout and stderr are merged into
-/// one streaming callback.
+/// Tails a growing log file (rclone --log-file) and emits complete lines.
+/// Unlike pipes, the file outlives this process: rclone keeps writing after
+/// the app quits, which is exactly what lets mounts survive app exit.
+final class LogFileTail: @unchecked Sendable {
+    private let handle: FileHandle
+    private let lock = NSLock()
+    private var pending = Data()
+    private let lineHandler: (@Sendable (String) -> Void)
+
+    init(url: URL, onLine: @escaping @Sendable (String) -> Void) throws {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            throw ShellError.launchFailed(path: url.path, reason: "log file does not exist")
+        }
+        handle = try FileHandle(forReadingFrom: url)
+        lineHandler = onLine
+        handle.readabilityHandler = { [weak self] handle in
+            guard let self else { return }
+            let chunk = handle.availableData
+            // Empty data does NOT mean EOF for a growing file: the writer
+            // holds the file open and more data may arrive later.
+            guard !chunk.isEmpty else { return }
+            self.consume(chunk)
+        }
+    }
+
+    private func consume(_ chunk: Data) {
+        lock.lock()
+        pending.append(chunk)
+        var lines: [String] = []
+        while let newline = pending.firstIndex(of: 0x0A) {
+            var lineData = pending[pending.startIndex..<newline]
+            if lineData.last == 0x0D { lineData = lineData.dropLast() }
+            lines.append(String(decoding: lineData, as: UTF8.self))
+            pending.removeSubrange(pending.startIndex...newline)
+        }
+        lock.unlock()
+        lines.forEach { lineHandler($0) }
+    }
+
+    func stop() {
+        handle.readabilityHandler = nil
+        try? handle.close()
+    }
+}
+
+/// A long-lived subprocess that OpenMount may own from spawn to exit.
+///
+/// Two stdio modes:
+/// - **Capturing** (`onLine` set): stdout/stderr are pipes merged into a
+///   streaming callback and accumulated. Used for short-lived control
+///   commands where output must be captured (rclone authorize).
+/// - **Detached-friendly** (`onLine` nil): stdout/stderr are /dev/null and
+///   output goes to a log file (rclone --log-file) tailed separately. Used
+///   for MOUNT processes: they must survive the app's death - a broken-pipe
+///   write after app quit kills rclone with SIGPIPE and leaves a stale NFS
+///   mount (verified experimentally).
 final class LiveProcess: @unchecked Sendable, Identifiable {
     let id = UUID()
     let process: Process
     private let waiter = ProcessWaiter()
-    private let stdout: PipeAccumulator
-    private let stderr: PipeAccumulator
+    private let stdout: PipeAccumulator?
+    private let stderr: PipeAccumulator?
 
     var pid: Int32 { process.processIdentifier }
     var isRunning: Bool { process.isRunning }
@@ -271,7 +327,7 @@ final class LiveProcess: @unchecked Sendable, Identifiable {
         program: URL,
         arguments: [String],
         environment: [String: String]? = nil,
-        onLine: @escaping @Sendable (String) -> Void
+        onLine: (@Sendable (String) -> Void)? = nil
     ) throws {
         let process = Process()
         process.executableURL = program
@@ -283,13 +339,23 @@ final class LiveProcess: @unchecked Sendable, Identifiable {
         }
         process.standardInput = FileHandle.nullDevice
 
-        let out = PipeAccumulator(lineHandler: onLine)
-        let err = PipeAccumulator(lineHandler: onLine)
-        process.standardOutput = out.pipe
-        process.standardError = err.pipe
+        if let onLine {
+            let out = PipeAccumulator(lineHandler: onLine)
+            let err = PipeAccumulator(lineHandler: onLine)
+            process.standardOutput = out.pipe
+            process.standardError = err.pipe
+            self.stdout = out
+            self.stderr = err
+        } else {
+            // Detached-friendly: null stdio, no accumulation. The process
+            // must be killable by pid, loggable via --log-file, and immune
+            // to broken-pipe death after this app exits.
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            self.stdout = nil
+            self.stderr = nil
+        }
         self.process = process
-        self.stdout = out
-        self.stderr = err
 
         do {
             try process.run()
@@ -351,10 +417,10 @@ final class LiveProcess: @unchecked Sendable, Identifiable {
     }
 
     func stderrString() -> String {
-        stderr.collectedString()
+        stderr?.collectedString() ?? ""
     }
 
     func stdoutString() -> String {
-        stdout.collectedString()
+        stdout?.collectedString() ?? ""
     }
 }

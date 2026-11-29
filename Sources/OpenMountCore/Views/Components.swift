@@ -38,33 +38,42 @@ struct DriveStatusText: View {
     let runtime: DriveRuntime
 
     var body: some View {
-        switch runtime.phase {
-        case .mounted:
-            HStack(spacing: 4) {
-                Text("Mounted")
-                if let backend = runtime.backend {
-                    Text("· \(backend == .fuse ? "FUSE" : "NFS")")
+        VStack(alignment: .leading, spacing: 1) {
+            switch runtime.phase {
+            case .mounted:
+                HStack(spacing: 4) {
+                    Text("Mounted")
+                    if let backend = runtime.backend {
+                        Text("· \(backend == .fuse ? "FUSE" : "NFS")")
+                    }
+                    if runtime.isExternal {
+                        Text("· external")
+                    }
                 }
-                if runtime.isExternal {
-                    Text("· external")
-                }
+                .font(.caption)
+                .foregroundColor(.green)
+            case .mounting:
+                Label("Mounting ...", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.caption).foregroundColor(.orange)
+            case .unmounting:
+                Label("Unmounting ...", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.caption).foregroundColor(.orange)
+            case .unmounted:
+                Text("Unmounted")
+                    .font(.caption).foregroundColor(.secondary)
+            case .failed(let message):
+                Text("Error: \(message)")
+                    .font(.caption).foregroundColor(.red)
+                    .lineLimit(2)
+                    .truncationMode(.tail)
             }
-            .font(.caption)
-            .foregroundColor(.green)
-        case .mounting:
-            Label("Mounting ...", systemImage: "arrow.triangle.2.circlepath")
-                .font(.caption).foregroundColor(.orange)
-        case .unmounting:
-            Label("Unmounting ...", systemImage: "arrow.triangle.2.circlepath")
-                .font(.caption).foregroundColor(.orange)
-        case .unmounted:
-            Text("Unmounted")
-                .font(.caption).foregroundColor(.secondary)
-        case .failed(let message):
-            Text("Error: \(message)")
-                .font(.caption).foregroundColor(.red)
-                .lineLimit(2)
-                .truncationMode(.tail)
+            if runtime.phase == .mounted, let warning = runtime.lastError {
+                Text(warning)
+                    .font(.caption2)
+                    .foregroundColor(.orange)
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+            }
         }
     }
 }

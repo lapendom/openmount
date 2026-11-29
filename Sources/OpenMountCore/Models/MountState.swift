@@ -36,6 +36,10 @@ struct DriveRuntime {
     var startedAt: Date?
     /// Last known VFS disk cache usage, from rc vfs/stats.
     var cacheBytes: Int64?
+    /// Non-fatal problem while mounted (e.g. a busy unmount attempt that
+    /// left the drive mounted). Surfaced as a warning line, never a phase
+    /// change - the volume is still live.
+    var lastError: String?
     /// Tail of the rclone log (populated on failure and on demand).
     var logTail: [String] = []
     /// True when the mount was found already running at app launch

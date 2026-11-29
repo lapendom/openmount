@@ -7,11 +7,26 @@ enum OAuthError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .tokenNotParsed(let output):
-            let tail = RcloneError.tail(of: output, lines: 6)
+            let tail = OAuthError.redactedTail(of: output)
             return "Sign-in did not produce a token.\(tail.isEmpty ? "" : "\n" + tail)"
         case .cancelled:
             return "Sign-in was cancelled."
         }
+    }
+
+    /// Strips anything token-shaped from rclone output before it can reach
+    /// an error surface (the token JSON must never be displayed).
+    private static func redactedTail(of output: String, lines: Int = 6) -> String {
+        let kept = output
+            .split(separator: "\n", omittingEmptySubsequences: true)
+            .filter { line in
+                let lower = line.lowercased()
+                return !lower.contains("access_token")
+                    && !lower.contains("refresh_token")
+                    && !line.hasPrefix("{")
+                    && !line.hasPrefix("--->")
+            }
+        return kept.suffix(lines).joined(separator: "\n")
     }
 }
 
