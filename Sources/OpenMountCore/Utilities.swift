@@ -138,11 +138,16 @@ enum PrivilegedError: LocalizedError, Equatable {
 /// Runs shell commands as root through the native macOS administrator
 /// password dialog (osascript). Used for exactly two operations:
 /// creating mount point directories under /Volumes and installing the
-/// FUSE-T pkg. The command string is escaped at both the sh and the
-/// AppleScript layer before it reaches osascript.
+/// FUSE-T pkg.
+///
+/// The command string is passed through as the AppleScript string body
+/// ONLY: osascript executes it via `sh -c <command>`, so the command must
+/// already contain proper per-argument shell quoting (use `shEscaped` on
+/// each path/user argument). Wrapping the whole command in shEscaped would
+/// make sh parse it as a single giant program name.
 enum PrivilegedRunner {
     static func run(_ command: String) async throws {
-        let escaped = appleScriptLiteral(from: shEscaped(command))
+        let escaped = appleScriptLiteral(from: command)
         let script = "do shell script \(escaped) with administrator privileges"
         let outcome = try await Shell.run("/usr/bin/osascript", ["-e", script], timeout: 600)
         if outcome.succeeded { return }

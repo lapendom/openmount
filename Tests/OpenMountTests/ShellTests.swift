@@ -104,3 +104,31 @@ final class LockedLines: @unchecked Sendable {
         lines.append(line)
     }
 }
+
+/// The privileged-runner escaping helpers guard the only admin-command
+/// surface in the app (osascript do-shell-script). Exact-match contract.
+@Suite
+struct EscapeHelperTests {
+    @Test func shEscapingWrapsAndEscapesSingleQuotes() {
+        #expect(PrivilegedRunner.shEscaped("plain") == "'plain'")
+        #expect(PrivilegedRunner.shEscaped("it's") == "'it'\\''s'")
+        #expect(PrivilegedRunner.shEscaped("mkdir -p '/Volumes/My Drive'") == "'mkdir -p '\\''/Volumes/My Drive'\\'''")
+    }
+
+    @Test func shEscapingRoundTripsThroughShell() async throws {
+        // The privileged pipeline contract: osascript runs the command via
+        // `sh -c <command>` where each argument is individually sh-quoted.
+        // Execute exactly that and prove the marker survives intact.
+        let marker = "round trip it's ok"
+        let command = "/usr/bin/printf %s " + PrivilegedRunner.shEscaped(marker)
+        let outcome = try await Shell.run("/bin/sh", ["-c", command], timeout: 10)
+        #expect(outcome.succeeded)
+        #expect(outcome.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == marker)
+    }
+
+    @Test func appleScriptLiteralEscapesQuotesAndBackslashes() {
+        #expect(PrivilegedRunner.appleScriptLiteral(from: "plain") == "\"plain\"")
+        #expect(PrivilegedRunner.appleScriptLiteral(from: "a\"b") == "\"a\\\"b\"")
+        #expect(PrivilegedRunner.appleScriptLiteral(from: "a\\b") == "\"a\\\\b\"")
+    }
+}

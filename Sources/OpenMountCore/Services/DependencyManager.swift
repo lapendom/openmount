@@ -292,7 +292,7 @@ final class DependencyManager: ObservableObject {
             try data.write(to: temp)
 
             setFuseTInstalling("Installing FUSE-T (enter your Mac password) ...")
-            try await PrivilegedRunner.run("installer -pkg \(temp.path) -target /")
+            try await PrivilegedRunner.run("installer -pkg \(PrivilegedRunner.shEscaped(temp.path)) -target /")
             try? FileManager.default.removeItem(at: temp)
             await refresh()
         } catch {
@@ -321,7 +321,10 @@ final class DependencyManager: ObservableObject {
         guard let asset = release.assets.first(where: { $0.name.hasSuffix(".pkg") }) else {
             throw DependencyError.noPkgAsset
         }
-        return URL(string: asset.browserDownloadURL)!
+        guard let url = URL(string: asset.browserDownloadURL) else {
+            throw DependencyError.downloadFailed("invalid download URL in release asset")
+        }
+        return url
     }
 
     // MARK: - state plumbing
