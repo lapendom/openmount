@@ -349,6 +349,15 @@ struct E2ERunner {
             let dumpUpdated = (try? await rclone.configDump()) ?? [:]
             check(dumpUpdated["e2esrc6"]?["remote"] == subDir.path, "config update stores the passed value")
             check(dumpUpdated["e2esrc6"]?["type"] == "alias", "config update keeps the section's other keys")
+            // And the constraint that forces reauthorization to CREATE a
+            // missing section instead of updating it (wiped configs must
+            // be repairable through Fix sign-in).
+            do {
+                try await rclone.configUpdate(name: "never-created-section", parameters: ["token": "t"])
+                check(false, "config update on a missing section must fail")
+            } catch {
+                check(true, "config update on a missing section fails (Fix sign-in must create it)")
+            }
 
             // Crypt overlay over a subpath of a parent-pointing alias.
             try await rclone.configCreate(name: "e2esrc5", type: "alias", parameters: ["remote": sourceDir.path])

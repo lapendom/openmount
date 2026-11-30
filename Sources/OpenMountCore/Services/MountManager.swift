@@ -298,7 +298,19 @@ final class MountManager: ObservableObject {
                 parameters["drive_id"] = oneDrive.id
                 parameters["drive_type"] = oneDrive.driveType
             }
-            try await rclone.configUpdate(name: drive.remoteName, parameters: parameters)
+            // The section may be missing entirely (config wiped, hand
+            // edited, or a v0.1.0-era removal): recreate it - `config
+            // update` alone errors on a missing section. Either way the
+            // drive's saved remote name is the account's home again.
+            if await rclone.remoteExists(name: drive.remoteName) {
+                try await rclone.configUpdate(name: drive.remoteName, parameters: parameters)
+            } else {
+                try await rclone.configCreate(
+                    name: drive.remoteName,
+                    type: drive.provider.rcloneType,
+                    parameters: parameters
+                )
+            }
 
             // Best-effort label refresh (never blocks the remount).
             // Every drive sharing this account remote gets the fresh
