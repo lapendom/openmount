@@ -308,7 +308,8 @@ final class RcloneService: ObservableObject {
         drive: CloudDrive,
         backend: ResolvedBackend,
         configPath: String,
-        logFile: String
+        logFile: String,
+        cacheDir: String
     ) -> [String] {
         var args = ["--config", configPath]
         args.append(backend == .fuse ? "mount" : "nfsmount")
@@ -336,6 +337,10 @@ final class RcloneService: ObservableObject {
         if vfs.ignoreAppleXattr {
             args.append("--noapplexattr")
         }
+
+        // Per-drive cache directory: mounts of the same remote section
+        // would otherwise share rclone's VFS cache.
+        args += ["--cache-dir", cacheDir]
 
         args += ["--transfers", "4", "--checkers", "8"]
         args += ["--rc", "--rc-addr", "127.0.0.1:0"]
@@ -393,7 +398,16 @@ final class RcloneService: ObservableObject {
 
         let logTail = try LogFileTail(url: logFile, onLine: onLine)
         do {
-            let args = Self.mountArguments(drive: drive, backend: backend, configPath: configURL.path, logFile: logFile.path)
+            // Per-drive cache directory: mounts of the same remote
+            // section would otherwise share rclone's VFS cache; a private
+            // directory also keeps everything under the app's own
+            // Application Support. Survives unmount (remount speed) and
+            // dies with the drive.
+            let cacheDir = configURL.deletingLastPathComponent()
+                .appendingPathComponent("cache/\(drive.id.uuidString)", isDirectory: true)
+            try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cacheDir.path)
+            let args = Self.mountArguments(drive: drive, backend: backend, configPath: configURL.path, logFile: logFile.path, cacheDir: cacheDir.path)
             let environment = ["RCLONE_RC_USER": rc.user, "RCLONE_RC_PASS": rc.password]
             Log.mount.info("Spawning rclone \(backend.rawValue) mount for \(drive.name, privacy: .public)")
             let process = try LiveProcess(program: binary, arguments: args, environment: environment)

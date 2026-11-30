@@ -194,6 +194,14 @@ struct DriveRow: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
+                if let remotePath = drive.sanitizedRemotePath {
+                    // The subfolder this drive exposes, when not the root.
+                    Text(remotePath)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
                 DriveStatusText(runtime: runtime)
                 if let cacheBytes = runtime.cacheBytes,
                    store.settings.showCacheUsage,

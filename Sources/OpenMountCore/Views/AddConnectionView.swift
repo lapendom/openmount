@@ -25,6 +25,8 @@ struct WizardState {
     var step: Step = .provider
     var provider: ProviderKind = .googleDrive
     var volumeName: String = ""
+    /// Optional subfolder of the account to mount instead of the root.
+    var remotePath: String = ""
     var useCustomMountPath = false
     var customMountPath = ""
     var credentials: [String: String] = [:]
@@ -609,6 +611,11 @@ struct AddConnectionView: View {
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 240)
                 }
+                LabeledRow("Remote folder", footnote: "Optional: mount only this folder of the account instead of its whole root (e.g. Photos). Combine with account reuse to expose different folders as separate drives.") {
+                    TextField("Whole drive (root)", text: $state.remotePath)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 240)
+                }
                 LabeledRow("Custom mount path", footnote: "Leave off to mount under /Volumes (first mount asks for your Mac password once).") {
                     HStack {
                         Toggle("", isOn: $state.useCustomMountPath)
@@ -762,6 +769,9 @@ struct AddConnectionView: View {
                         if let account = reviewAccountLabel {
                             reviewRow("Account", account)
                         }
+                        if let folder = sanitizedWizardRemotePath {
+                            reviewRow("Folder", folder)
+                        }
                         reviewRow("Volume", mountPathPreview)
                         reviewRow("Engine", state.backend.displayName)
                         reviewRow("Streaming", state.vfs.cacheMode.displayName +
@@ -822,6 +832,14 @@ struct AddConnectionView: View {
         return state.suggestedCredentialLabel
     }
 
+    /// Wizard-side trimmed remote path (same rules as
+    /// CloudDrive.sanitizedRemotePath).
+    private var sanitizedWizardRemotePath: String? {
+        let trimmed = state.remotePath.trimmingCharacters(in: .whitespaces)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     private func reviewRow(_ title: String, _ value: String) -> some View {
         HStack(alignment: .top) {
             Text(title).frame(width: 90, alignment: .leading).foregroundColor(.secondary)
@@ -860,8 +878,12 @@ struct AddConnectionView: View {
                     directoryNameEncryption: state.cryptDirectoryNames,
                     usesFilenameSalt: state.cryptUseSalt && !state.cryptSalt.isEmpty
                 )
+                // The subfolder lives inside the overlay: the crypt
+                // section wraps base:subpath, the drive mounts the
+                // overlay itself.
+                let basePath = remoteName + ":" + (sanitizedWizardRemotePath ?? "")
                 var cryptParameters: [String: String] = [
-                    "remote": "\(remoteName):",
+                    "remote": basePath,
                     "filename_encryption": state.cryptFilenameEncryption.rawValue,
                     "directory_name_encryption": state.cryptDirectoryNames ? "true" : "false",
                 ]
@@ -898,6 +920,7 @@ struct AddConnectionView: View {
             drive.vfs = state.vfs
             drive.crypt = crypt
             drive.cryptSectionName = cryptSectionName
+            drive.remotePath = sanitizedWizardRemotePath
             drive.extraArguments = state.extraArguments.trimmingCharacters(in: .whitespaces)
             if let custom = state.accountLabel?.trimmingCharacters(in: .whitespaces), !custom.isEmpty {
                 drive.accountLabel = custom

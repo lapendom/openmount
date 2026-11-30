@@ -28,7 +28,8 @@ struct CommandBuilderTests {
             drive: makeDrive(),
             backend: .nfs,
             configPath: "/tmp/rclone.conf",
-            logFile: "/tmp/logs/drive.log"
+            logFile: "/tmp/logs/drive.log",
+            cacheDir: "/cache"
         )
         #expect(args == [
             "--config", "/tmp/rclone.conf",
@@ -44,6 +45,7 @@ struct CommandBuilderTests {
             "--vfs-read-ahead", "256M",
             "--vfs-write-back", "5s",
             "--noapplexattr",
+            "--cache-dir", "/cache",
             "--transfers", "4",
             "--checkers", "8",
             "--rc", "--rc-addr", "127.0.0.1:0",
@@ -57,7 +59,8 @@ struct CommandBuilderTests {
             drive: makeDrive(),
             backend: .fuse,
             configPath: "/conf",
-            logFile: "/log"
+            logFile: "/log",
+        cacheDir: "/cache"
         )
         #expect(args[2] == "mount")
         #expect(args[3] == "gdrive:")
@@ -68,7 +71,8 @@ struct CommandBuilderTests {
             drive: makeDrive(readOnly: true),
             backend: .nfs,
             configPath: "/conf",
-            logFile: "/log"
+            logFile: "/log",
+        cacheDir: "/cache"
         )
         #expect(args.contains("--read-only"))
     }
@@ -78,7 +82,8 @@ struct CommandBuilderTests {
             drive: makeDrive(crypt: true),
             backend: .nfs,
             configPath: "/conf",
-            logFile: "/log"
+            logFile: "/log",
+        cacheDir: "/cache"
         )
         #expect(args[3] == "gdrive_crypt:")
     }
@@ -92,9 +97,43 @@ struct CommandBuilderTests {
             drive: drive,
             backend: .nfs,
             configPath: "/conf",
-            logFile: "/log"
+            logFile: "/log",
+        cacheDir: "/cache"
         )
         #expect(args[3] == "gdrive_crypt-2:")
+    }
+
+    @Test func subfolderDriveMountsTheRemotePath() {
+        var drive = makeDrive()
+        drive.remotePath = "Photos/2026"
+        #expect(drive.mountedRemote == "gdrive:Photos/2026")
+        let args = RcloneService.mountArguments(drive: drive, backend: .nfs, configPath: "/conf", logFile: "/log", cacheDir: "/cache")
+        #expect(args[3] == "gdrive:Photos/2026")
+    }
+
+    @Test func subfolderDriveWithCryptMountsTheOverlay() {
+        // The subfolder lives inside the crypt section's remote parameter;
+        // the drive mounts the overlay itself, so the argv shows the
+        // overlay remote only.
+        var drive = makeDrive(crypt: true)
+        drive.remotePath = "Photos"
+        #expect(drive.mountedRemote == "gdrive_crypt:")
+        let args = RcloneService.mountArguments(drive: drive, backend: .nfs, configPath: "/conf", logFile: "/log", cacheDir: "/cache")
+        #expect(args[3] == "gdrive_crypt:")
+    }
+
+    @Test func remotePathIsSanitizedForMount() {
+        var drive = makeDrive()
+        drive.remotePath = "  /Photos/  "
+        #expect(drive.sanitizedRemotePath == "Photos")
+        #expect(drive.mountedRemote == "gdrive:Photos")
+
+        drive.remotePath = "   "
+        #expect(drive.sanitizedRemotePath == nil)
+        #expect(drive.mountedRemote == "gdrive:")
+
+        drive.remotePath = nil
+        #expect(drive.mountedRemote == "gdrive:")
     }
 
     @Test func processSignatureDistinguishesDrivesSharingARemote() {
@@ -121,7 +160,8 @@ struct CommandBuilderTests {
             drive: makeDrive(extra: "--vfs-read-chunk-streams 4"),
             backend: .nfs,
             configPath: "/conf",
-            logFile: "/log"
+            logFile: "/log",
+        cacheDir: "/cache"
         )
         #expect(args.suffix(2) == ["--vfs-read-chunk-streams", "4"])
     }
@@ -132,7 +172,7 @@ struct CommandBuilderTests {
         drive.vfs.cacheMaxAgeHours = nil
         drive.vfs.readAheadMB = nil
         drive.vfs.ignoreAppleXattr = false
-        let args = RcloneService.mountArguments(drive: drive, backend: .nfs, configPath: "/conf", logFile: "/log")
+        let args = RcloneService.mountArguments(drive: drive, backend: .nfs, configPath: "/conf", logFile: "/log", cacheDir: "/cache")
         #expect(!args.contains("--vfs-cache-max-size"))
         #expect(!args.contains("--vfs-cache-max-age"))
         #expect(!args.contains("--vfs-read-ahead"))
@@ -142,7 +182,7 @@ struct CommandBuilderTests {
     @Test func vfsModeMapsToRawValue() {
         var drive = makeDrive()
         drive.vfs.cacheMode = .writes
-        let args = RcloneService.mountArguments(drive: drive, backend: .nfs, configPath: "/conf", logFile: "/log")
+        let args = RcloneService.mountArguments(drive: drive, backend: .nfs, configPath: "/conf", logFile: "/log", cacheDir: "/cache")
         let index = args.firstIndex(of: "--vfs-cache-mode")!
         #expect(args[index + 1] == "writes")
     }

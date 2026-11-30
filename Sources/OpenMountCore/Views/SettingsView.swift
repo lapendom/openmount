@@ -308,10 +308,16 @@ struct CacheSettingsTab: View {
 // MARK: - About
 
 struct AboutSettingsTab: View {
+    /// Bundle version (CFBundleShortVersionString); falls back for
+    /// bundle-less dev runs.
+    private var appVersion: String {
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "dev"
+    }
+
     var body: some View {
         Form {
             Section {
-                LabeledContent("OpenMount") { Text("0.1.0") }
+                LabeledContent("OpenMount") { Text(appVersion) }
                 LabeledContent("License") { Text("MIT") }
                 LabeledContent("Engine") { Text("rclone (MIT)") }
             } header: {

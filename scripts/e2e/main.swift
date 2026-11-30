@@ -298,6 +298,45 @@ struct E2ERunner {
             check(false, "legacy-config section failed: \(error.localizedDescription)")
         }
 
+        // 11. Subfolder + per-drive cache regression: a drive mounting a
+        // subfolder of a remote sees ONLY that folder's contents, and
+        // each mount owns a private VFS cache directory (no sharing
+        // between drives on one remote section).
+        do {
+            try await rclone.configCreate(name: "e2esrc4", type: "alias", parameters: ["remote": sourceDir.path])
+            let subDir = sourceDir.appendingPathComponent("sub", isDirectory: true)
+            try fm.createDirectory(at: subDir, withIntermediateDirectories: true)
+            try "only-in-sub".data(using: .utf8)!.write(to: subDir.appendingPathComponent("only-in-sub.txt"))
+            let mountD = workRoot.appendingPathComponent("mnt-d", isDirectory: true)
+            try fm.createDirectory(at: mountD, withIntermediateDirectories: true)
+
+            var subDrive = CloudDrive(name: "E2E Subfolder", remoteName: "e2esrc4", provider: .s3, mountPath: mountD.path)
+            subDrive.remotePath = "sub"
+            subDrive.mountAtLogin = false
+            subDrive.vfs.cacheMode = .writes
+            store.upsert(subDrive)
+            check(subDrive.mountedRemote == "e2esrc4:sub", "subfolder drive mounts the remote path")
+
+            await mounts.mount(subDrive)
+            let subDeadline = Date().addingTimeInterval(35)
+            while Date() < subDeadline && mounts.phase(for: subDrive.id) != .mounted {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+            check(mounts.phase(for: subDrive.id) == .mounted, "subfolder drive mounts")
+            check(fm.fileExists(atPath: mountD.appendingPathComponent("only-in-sub.txt").path), "the subfolder's file is visible through the mount")
+            check(!fm.fileExists(atPath: mountD.appendingPathComponent("seed.txt").path), "the parent folder's files stay invisible")
+
+            let cacheDir = appSupport.appendingPathComponent("cache/\(subDrive.id.uuidString)")
+            check(fm.fileExists(atPath: cacheDir.path), "the drive's private VFS cache directory exists")
+
+            try await mounts.deleteDrive(subDrive)
+            check(!fm.fileExists(atPath: cacheDir.path), "the private cache directory dies with the drive")
+            let dumpAfterSub = (try? await rclone.configDump()) ?? [:]
+            check(dumpAfterSub["e2esrc4"] == nil, "subfolder drive removal deletes its remote (last user)")
+        } catch {
+            check(false, "subfolder section failed: \(error.localizedDescription)")
+        }
+
         print(failures.isEmpty ? "E2E: ALL CHECKS PASSED" : "E2E: \(failures.count) CHECK(S) FAILED")
         return failures.isEmpty ? 0 : 1
     }

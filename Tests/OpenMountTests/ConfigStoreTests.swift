@@ -174,6 +174,7 @@ final class ConfigStoreTests {
         drive.accountLabel = "work@example.com"
         drive.cryptSectionName = "gdrive_crypt-2"
         drive.crypt = CryptSettings()
+        drive.remotePath = "Photos"
 
         let writer = ConfigStore(directory: directory)
         writer.upsert(drive)
@@ -182,8 +183,24 @@ final class ConfigStoreTests {
         reader.load()
         #expect(reader.drives == [drive])
         #expect(reader.drives.first?.accountLabel == "work@example.com")
+        #expect(reader.drives.first?.remotePath == "Photos")
         #expect(reader.drives.first?.cryptRemoteName == "gdrive_crypt-2")
+        // Crypt drives mount the overlay; the subfolder applies inside it.
         #expect(reader.drives.first?.mountedRemote == "gdrive_crypt-2:")
+    }
+
+    @Test func legacyDrivesDecodeWithNilRemotePath() throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let drive = CloudDrive(name: "X", remoteName: "x", provider: .s3, mountPath: "/Volumes/X")
+        let writer = ConfigStore(directory: directory)
+        writer.upsert(drive)
+
+        let reader = ConfigStore(directory: directory)
+        reader.load()
+        #expect(reader.drives.first?.remotePath == nil)
+        #expect(reader.drives.first?.mountedRemote == "x:")
     }
 
     @Test func drivesWithoutAccountFieldsEncodeWithoutThem() throws {

@@ -353,6 +353,12 @@ final class MountManager: ObservableObject {
         if let cryptRemote = drive.cryptRemoteName {
             try? await rclone.configDelete(name: cryptRemote)
         }
+        // The drive's private VFS cache directory dies with the drive.
+        let cacheDir = rclone.configURL.deletingLastPathComponent()
+            .appendingPathComponent("cache/\(drive.id.uuidString)")
+        if FileManager.default.fileExists(atPath: cacheDir.path) {
+            try? FileManager.default.removeItem(atPath: cacheDir.path)
+        }
         stopWatchers(drive.id)
         processes[drive.id] = nil
         runtimes[drive.id] = nil

@@ -178,6 +178,12 @@ struct CloudDrive: Codable, Identifiable, Equatable {
     /// Account identity shown in the UI (email or user-typed label for
     /// multi-account setups). Display metadata only - never a credential.
     var accountLabel: String? = nil
+    /// Optional subfolder of the account to mount instead of its root
+    /// (e.g. "Photos"): several drives on one account can each expose a
+    /// different folder. nil mounts the root. With crypt enabled the
+    /// path applies inside the crypt section's remote parameter, and
+    /// the drive mounts the overlay as usual.
+    var remotePath: String? = nil
     /// rclone config section name of the crypt overlay. Drives created
     /// since multi-account support store an explicitly allocated name so
     /// two encrypted drives can share one account remote; nil means the
@@ -194,7 +200,7 @@ struct CloudDrive: Codable, Identifiable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, remoteName, provider, mountPath, backend, readOnly, mountAtLogin, vfs, crypt, extraArguments
-        case accountLabel, cryptSectionName
+        case accountLabel, remotePath, cryptSectionName
     }
 
     init(from decoder: Decoder) throws {
@@ -211,13 +217,27 @@ struct CloudDrive: Codable, Identifiable, Equatable {
         crypt = try c.decodeIfPresent(CryptSettings.self, forKey: .crypt)
         extraArguments = try c.decodeIfPresent(String.self, forKey: .extraArguments) ?? ""
         accountLabel = try c.decodeIfPresent(String.self, forKey: .accountLabel)
+        remotePath = try c.decodeIfPresent(String.self, forKey: .remotePath)
         cryptSectionName = try c.decodeIfPresent(String.self, forKey: .cryptSectionName)
     }
 
     /// The rclone remote (with trailing colon) that should be mounted:
-    /// the crypt overlay when enabled, otherwise the base remote.
+    /// the crypt overlay when enabled, otherwise the base remote with
+    /// the subfolder path appended when set.
     var mountedRemote: String {
-        (cryptRemoteName ?? remoteName) + ":"
+        if let crypt = cryptRemoteName {
+            return crypt + ":"
+        }
+        return remoteName + ":" + (sanitizedRemotePath ?? "")
+    }
+
+    /// remotePath trimmed of whitespace and leading/trailing slashes;
+    /// nil when empty. The crypt overlay carries the path instead.
+    var sanitizedRemotePath: String? {
+        guard let raw = remotePath else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     var cryptRemoteName: String? {

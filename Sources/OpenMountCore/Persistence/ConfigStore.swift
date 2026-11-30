@@ -76,6 +76,11 @@ final class ConfigStore: ObservableObject {
         do {
             let data = try Data(contentsOf: fileURL)
             let decoded = try JSONDecoder().decode(Persisted.self, from: data)
+            if decoded.version > Persisted.currentVersion {
+                // Config written by a newer OpenMount: load what we can,
+                // warn, and never write it back destructively.
+                Log.config.error("config.json was written by a newer OpenMount (version \(decoded.version)); unknown fields are ignored and this version may drop them on save.")
+            }
             drives = decoded.drives
             settings = decoded.settings
         } catch {
@@ -97,6 +102,7 @@ final class ConfigStore: ObservableObject {
     }
 
     private struct Persisted: Codable {
+        static let currentVersion = 1
         var version: Int = 1
         var drives: [CloudDrive]
         var settings: AppSettings
@@ -120,10 +126,6 @@ final class ConfigStore: ObservableObject {
 
     func drive(id: UUID) -> CloudDrive? {
         drives.first { $0.id == id }
-    }
-
-    func drive(withRemote remoteName: String) -> CloudDrive? {
-        drives.first { $0.remoteName == remoteName }
     }
 
     // MARK: - Uniqueness
