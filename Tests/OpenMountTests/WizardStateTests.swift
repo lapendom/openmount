@@ -1,0 +1,96 @@
+import Testing
+import Foundation
+#if canImport(OpenMount)
+@testable import OpenMount
+#endif
+
+/// Pure wizard state logic for the multi-account flow: stale remote
+/// invalidation (the token a saved drive mounts must always match the
+/// account the user last signed in with), account reuse selection, and
+/// natural credential labels.
+@Suite
+struct WizardStateTests {
+
+    @Test func invalidateMovesCreatedRemoteToStale() {
+        var state = WizardState()
+        state.provider = .googleDrive
+        state.createdRemoteName = "google-drive"
+
+        state.invalidateCreatedRemote()
+        #expect(state.createdRemoteName == nil)
+        #expect(state.staleRemoteName == "google-drive")
+
+        // No-op when nothing is queued.
+        state.invalidateCreatedRemote()
+        #expect(state.staleRemoteName == "google-drive")
+    }
+
+    @Test func effectiveRemoteNamePrefersReuseOverCreation() {
+        var state = WizardState()
+        #expect(state.effectiveRemoteName == nil)
+        #expect(!state.isReusingAccount)
+
+        state.createdRemoteName = "gdrive"
+        #expect(state.effectiveRemoteName == "gdrive")
+        #expect(!state.isReusingAccount)
+
+        state.reusedRemoteName = "gdrive-work"
+        #expect(state.effectiveRemoteName == "gdrive-work")
+        #expect(state.isReusingAccount)
+    }
+
+    @Test func selectResetsAccountStateWhenProviderChanges() {
+        var state = WizardState()
+        state.provider = .googleDrive
+        state.oauthToken = #"{"access_token":"x"}"#
+        state.credentials = ["host": "h"]
+        state.s3IsAWS = false
+        state.reusedRemoteName = "gdrive-work"
+        state.accountLabel = "work@example.com"
+        state.createdRemoteName = "google-drive"
+
+        // Unchanged provider: no reset, nothing invalidated.
+        let unchanged = state.select(provider: .googleDrive)
+        #expect(!unchanged)
+        #expect(state.oauthToken != nil)
+        #expect(state.createdRemoteName == "google-drive")
+        #expect(state.staleRemoteName == nil)
+
+        // Changed provider: all account-bound state resets and the
+        // created remote is queued for deletion.
+        let changed = state.select(provider: .sftp)
+        #expect(changed)
+        #expect(state.provider == .sftp)
+        #expect(state.oauthToken == nil)
+        #expect(state.credentials.isEmpty)
+        #expect(state.s3IsAWS)
+        #expect(state.reusedRemoteName == nil)
+        #expect(state.accountLabel == nil)
+        #expect(state.createdRemoteName == nil)
+        #expect(state.staleRemoteName == "google-drive")
+    }
+
+    @Test func suggestedCredentialLabelBuildsSFTPUserAtHost() {
+        var state = WizardState()
+        state.provider = .sftp
+        #expect(state.suggestedCredentialLabel == nil)
+
+        state.credentials["user"] = "sulthonzh"
+        #expect(state.suggestedCredentialLabel == nil)
+
+        state.credentials["host"] = "ssh.example.com"
+        #expect(state.suggestedCredentialLabel == "sulthonzh@ssh.example.com")
+
+        // Whitespace-only values do not count.
+        state.credentials["host"] = "   "
+        #expect(state.suggestedCredentialLabel == nil)
+    }
+
+    @Test func suggestedCredentialLabelIsNilForNonSFTPProviders() {
+        var state = WizardState()
+        state.provider = .s3
+        state.credentials["access_key_id"] = "AKIAEXAMPLE"
+        state.credentials["endpoint"] = "s3.example.com"
+        #expect(state.suggestedCredentialLabel == nil)
+    }
+}

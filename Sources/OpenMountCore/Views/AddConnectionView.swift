@@ -45,6 +45,66 @@ struct WizardState {
     var mountNow = true
     /// Base remote created during this wizard run (cleaned up on cancel).
     var createdRemoteName: String?
+
+    // MARK: Multi-account state
+
+    /// Remote section reused from an already-configured account: no new
+    /// sign-in, and the wizard never creates or deletes it. Several
+    /// drives may share one section.
+    var reusedRemoteName: String?
+    /// A remote created earlier in this run whose account material
+    /// changed underneath (re-sign-in, provider switch, credential
+    /// edit); the next ensureRemoteCreated deletes it before creating a
+    /// fresh one, so a saved drive can never mount a stale token.
+    var staleRemoteName: String?
+    /// Crypt overlay section created by save(); tracked so cancel can
+    /// clean it up precisely instead of guessing the name.
+    var createdCryptRemoteName: String?
+    /// Best-effort account identity (email) after sign-in, user-editable.
+    var accountLabel: String?
+
+    var isReusingAccount: Bool { reusedRemoteName != nil }
+
+    /// The remote section this run mounts through: the reused account's
+    /// section when reusing, else the one created during this run.
+    var effectiveRemoteName: String? {
+        reusedRemoteName ?? createdRemoteName
+    }
+
+    /// Natural display label for credential providers (SFTP: user@host).
+    /// Never a secret: the S3 access key never enters the model.
+    var suggestedCredentialLabel: String? {
+        guard provider == .sftp else { return nil }
+        let user = credentials["user"]?.trimmingCharacters(in: .whitespaces) ?? ""
+        let host = credentials["host"]?.trimmingCharacters(in: .whitespaces) ?? ""
+        guard !user.isEmpty, !host.isEmpty else { return nil }
+        return "\(user)@\(host)"
+    }
+
+    /// Queues this run's created remote for deletion before the next
+    /// creation (see staleRemoteName). No-op when nothing was created.
+    mutating func invalidateCreatedRemote() {
+        guard let name = createdRemoteName else { return }
+        staleRemoteName = name
+        createdRemoteName = nil
+    }
+
+    /// Switches to a different provider, resetting all provider-bound
+    /// state (token, credentials, reuse selection, label) and queueing
+    /// any created remote for deletion. Returns false, doing nothing,
+    /// when the provider is unchanged.
+    @discardableResult
+    mutating func select(provider: ProviderKind) -> Bool {
+        guard provider != self.provider else { return false }
+        self.provider = provider
+        oauthToken = nil
+        credentials = [:]
+        s3IsAWS = true
+        reusedRemoteName = nil
+        accountLabel = nil
+        invalidateCreatedRemote()
+        return true
+    }
 }
 
 enum WizardError: LocalizedError {
@@ -178,9 +238,9 @@ struct AddConnectionView: View {
             return true
         case .account:
             if state.provider.authKind == .oauth {
-                return state.oauthToken != nil && !oauthRunning
+                return (state.reusedRemoteName != nil || state.oauthToken != nil) && !oauthRunning
             }
-            return missingRequiredFields.isEmpty
+            return state.reusedRemoteName != nil || missingRequiredFields.isEmpty
         case .options:
             return VolumeNameSanitizer.sanitize(effectiveVolumeName) != "Drive" || !state.volumeName.isEmpty
         case .encryption:
@@ -212,7 +272,9 @@ struct AddConnectionView: View {
             VStack(spacing: 10) {
                 ForEach(ProviderKind.allCases) { provider in
                     ProviderCard(provider: provider, isSelected: state.provider == provider) {
-                        state.provider = provider
+                        if state.select(provider: provider) {
+                            testState = .notRun
+                        }
                     }
                 }
                 Text("Every drive mounts as a real volume under /Volumes - no full-disk syncing, files stream on demand.")
@@ -229,10 +291,16 @@ struct AddConnectionView: View {
     private var accountStep: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                if state.provider.authKind == .oauth {
+                accountPicker
+                if state.isReusingAccount {
+                    Label(reuseConfirmationText, systemImage: "checkmark.circle.fill")
+                        .foregroundColor(.green)
+                        .font(.callout)
+                } else if state.provider.authKind == .oauth {
                     OAuthPane(
                         provider: state.provider,
                         token: state.oauthToken,
+                        accountLabel: state.accountLabel,
                         running: oauthRunning,
                         onStart: { startOAuth() },
                         onCancel: { oauth.cancel() }
@@ -240,16 +308,122 @@ struct AddConnectionView: View {
                 } else {
                     credentialsForm
                 }
+                accountLabelRow
             }
             .padding(16)
         }
+    }
+
+    /// Picker over the provider's already-configured accounts: picking
+    /// one reuses its remote section (no second sign-in), the empty tag
+    /// starts a fresh account.
+    @ViewBuilder
+    private var accountPicker: some View {
+        let accounts = store.existingAccounts(for: state.provider)
+        if !accounts.isEmpty {
+            LabeledRow(
+                state.provider.authKind == .oauth ? "Account" : "Connection",
+                footnote: "Pick a saved sign-in to add another drive without authorizing again, or add a new one."
+            ) {
+                Picker("", selection: reuseSelection) {
+                    Text(newAccountTitle).tag("")
+                    ForEach(accounts) { account in
+                        Text(accountPickerTitle(account)).tag(account.remoteName)
+                    }
+                }
+                .pickerStyle(.menu)
+                .frame(width: 280)
+            }
+        }
+    }
+
+    private var newAccountTitle: String {
+        state.provider.authKind == .oauth
+            ? "New account - sign in"
+            : "New connection - enter credentials"
+    }
+
+    private func accountPickerTitle(_ account: ExistingAccount) -> String {
+        var title = account.title
+        if account.driveCount > 1 {
+            title += " - \(account.driveCount) drives"
+        }
+        return title
+    }
+
+    private var reuseSelection: Binding<String> {
+        Binding(
+            get: { state.reusedRemoteName ?? "" },
+            set: { selection in
+                state.invalidateCreatedRemote()
+                testState = .notRun
+                if selection.isEmpty {
+                    state.reusedRemoteName = nil
+                    state.accountLabel = nil
+                } else {
+                    state.reusedRemoteName = selection
+                    let account = store.existingAccounts(for: state.provider)
+                        .first { $0.remoteName == selection }
+                    state.accountLabel = account?.label
+                }
+            }
+        )
+    }
+
+    private var reuseConfirmationText: String {
+        let title = store.existingAccounts(for: state.provider)
+            .first { $0.remoteName == state.reusedRemoteName }?.title
+            ?? "the saved account"
+        return "Reuses the saved sign-in for \(title) - no new authorization needed."
+    }
+
+    /// Editable account label, shown once an account context exists (a
+    /// sign-in, a reused account, or complete credentials). Display
+    /// metadata only; the identity email prefills it when known.
+    @ViewBuilder
+    private var accountLabelRow: some View {
+        if hasAccountContext {
+            LabeledRow(
+                "Account label",
+                footnote: "Shown next to the drive in the menu bar so multiple accounts stay distinguishable."
+            ) {
+                TextField(labelPlaceholder, text: accountLabelBinding)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 280)
+            }
+        }
+    }
+
+    private var hasAccountContext: Bool {
+        state.isReusingAccount
+            || state.oauthToken != nil
+            || (state.provider.authKind == .credentials && missingRequiredFields.isEmpty)
+    }
+
+    private var labelPlaceholder: String {
+        state.suggestedCredentialLabel ?? "e.g. Work, Personal"
+    }
+
+    private var accountLabelBinding: Binding<String> {
+        Binding(
+            get: { state.accountLabel ?? "" },
+            set: { state.accountLabel = $0.isEmpty ? nil : $0 }
+        )
     }
 
     private var credentialsForm: some View {
         VStack(alignment: .leading, spacing: 12) {
             if state.provider == .s3 {
                 LabeledRow("Service") {
-                    Picker("", selection: $state.s3IsAWS) {
+                    Picker("", selection: Binding(
+                        get: { state.s3IsAWS },
+                        set: { newValue in
+                            if state.s3IsAWS != newValue {
+                                state.s3IsAWS = newValue
+                                invalidateInputs()
+                            }
+                        }
+                    )) {
                         Text("AWS S3").tag(true)
                         Text("S3-compatible (Wasabi, MinIO, ...)").tag(false)
                     }
@@ -306,7 +480,14 @@ struct AddConnectionView: View {
     private func binding(_ key: String) -> Binding<String> {
         Binding(
             get: { state.credentials[key] ?? "" },
-            set: { state.credentials[key] = $0 }
+            set: { newValue in
+                if state.credentials[key] != newValue {
+                    state.credentials[key] = newValue
+                    // Credentials feed the remote section directly: any
+                    // edit after a test invalidates the created remote.
+                    invalidateInputs()
+                }
+            }
         )
     }
 
@@ -318,7 +499,16 @@ struct AddConnectionView: View {
         panel.prompt = "Choose"
         if panel.runModal() == .OK, let url = panel.url {
             state.credentials[field.key] = url.path
+            invalidateInputs()
         }
+    }
+
+    /// Any change to the material a remote would be created from
+    /// (credentials, service kind) makes a previously tested remote
+    /// stale: queue it for deletion and drop the test verdict.
+    private func invalidateInputs() {
+        state.invalidateCreatedRemote()
+        testState = .notRun
     }
 
     // MARK: OAuth
@@ -329,7 +519,24 @@ struct AddConnectionView: View {
         Task {
             do {
                 let token = try await oauth.authorize(provider: state.provider, rclone: rclone)
+                // A previously created remote holds the previous token:
+                // queue it for deletion before anything else touches it.
+                state.invalidateCreatedRemote()
                 state.oauthToken = token
+                state.reusedRemoteName = nil
+                state.accountLabel = nil
+                testState = .notRun
+
+                // Create the remote immediately so the account can be
+                // identified right after sign-in - the user must see
+                // which account the browser actually picked.
+                let remoteName = try await ensureRemoteCreated()
+                state.accountLabel = await AccountIdentityResolver.resolve(
+                    provider: state.provider,
+                    remoteName: remoteName,
+                    tokenJSON: token,
+                    rclone: rclone
+                )
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -497,6 +704,9 @@ struct AddConnectionView: View {
                 GroupBox {
                     VStack(alignment: .leading, spacing: 6) {
                         reviewRow("Provider", state.provider.displayName)
+                        if let account = reviewAccountLabel {
+                            reviewRow("Account", account)
+                        }
                         reviewRow("Volume", mountPathPreview)
                         reviewRow("Engine", state.backend.displayName)
                         reviewRow("Streaming", state.vfs.cacheMode.displayName +
@@ -548,6 +758,15 @@ struct AddConnectionView: View {
         }
     }
 
+    /// The account label shown on the review summary: the user-edited
+    /// label, else the natural credential-derived one.
+    private var reviewAccountLabel: String? {
+        if let custom = state.accountLabel?.trimmingCharacters(in: .whitespaces), !custom.isEmpty {
+            return custom
+        }
+        return state.suggestedCredentialLabel
+    }
+
     private func reviewRow(_ title: String, _ value: String) -> some View {
         HStack(alignment: .top) {
             Text(title).frame(width: 90, alignment: .leading).foregroundColor(.secondary)
@@ -579,6 +798,7 @@ struct AddConnectionView: View {
             let remoteName = try await ensureRemoteCreated()
 
             var crypt: CryptSettings?
+            var cryptSectionName: String?
             if state.cryptEnabled {
                 crypt = CryptSettings(
                     filenameEncryption: state.cryptFilenameEncryption,
@@ -594,12 +814,18 @@ struct AddConnectionView: View {
                 if state.cryptUseSalt, !state.cryptSalt.isEmpty {
                     cryptParameters["password2"] = try await rclone.obscure(state.cryptSalt)
                 }
+                // One overlay section per drive: the drive stores the name,
+                // so a second encrypted drive on the same account remote
+                // never overwrites this one's overlay.
+                let overlayName = store.uniqueCryptRemoteName(remoteName: remoteName)
                 try await rclone.configCreate(
-                    name: remoteName + "_crypt",
+                    name: overlayName,
                     type: "crypt",
                     parameters: cryptParameters,
                     obscure: true
                 )
+                state.createdCryptRemoteName = overlayName
+                cryptSectionName = overlayName
             }
 
             let volumeName = store.uniqueVolumeName(base: effectiveVolumeName)
@@ -616,7 +842,13 @@ struct AddConnectionView: View {
             drive.mountAtLogin = state.mountAtLogin
             drive.vfs = state.vfs
             drive.crypt = crypt
+            drive.cryptSectionName = cryptSectionName
             drive.extraArguments = state.extraArguments.trimmingCharacters(in: .whitespaces)
+            if let custom = state.accountLabel?.trimmingCharacters(in: .whitespaces), !custom.isEmpty {
+                drive.accountLabel = custom
+            } else if let suggested = state.suggestedCredentialLabel {
+                drive.accountLabel = suggested
+            }
             store.upsert(drive)
 
             saved = true
@@ -630,12 +862,15 @@ struct AddConnectionView: View {
         }
     }
 
-    /// Creates the base rclone remote (once) so it can be tested before the
-    /// drive is saved. Cleaned up again if the wizard is cancelled.
+    /// Creates the base rclone remote (as soon as it is needed - at
+    /// sign-in for identity resolution, at test, or at save) so it can
+    /// be exercised before the drive is saved. Cleaned up again if the
+    /// wizard is cancelled. Reused account sections are returned as-is
+    /// and never created or deleted here.
     private func ensureRemoteCreated() async throws -> String {
-        if let existing = state.createdRemoteName {
-            return existing
-        }
+        try await deleteStaleRemote()
+        if let reused = state.reusedRemoteName { return reused }
+        if let existing = state.createdRemoteName { return existing }
         let remoteName = store.uniqueRemoteName(base: effectiveVolumeName)
 
         var parameters: [String: String] = [:]
@@ -656,6 +891,11 @@ struct AddConnectionView: View {
             parameters = creds
         }
 
+        // A leftover section with the same name (crashed run, manual edit)
+        // must not be silently reused: delete it before creating.
+        if await rclone.remoteExists(name: remoteName) {
+            try? await rclone.configDelete(name: remoteName)
+        }
         try await rclone.configCreate(
             name: remoteName,
             type: state.provider.rcloneType,
@@ -666,6 +906,15 @@ struct AddConnectionView: View {
         return remoteName
     }
 
+    /// Deletes a remote invalidated mid-run (its account material
+    /// changed). The name is cleared only on success so a failed
+    /// deletion is retried on the next attempt.
+    private func deleteStaleRemote() async throws {
+        guard let stale = state.staleRemoteName else { return }
+        try await rclone.configDelete(name: stale)
+        state.staleRemoteName = nil
+    }
+
     private func trimmedCredentials() -> [String: String] {
         state.credentials.compactMapValues { value in
             let trimmed = value.trimmingCharacters(in: .whitespaces)
@@ -674,10 +923,17 @@ struct AddConnectionView: View {
     }
 
     private func cleanupOnCancel() async {
-        guard let name = state.createdRemoteName else { return }
-        try? await rclone.configDelete(name: name)
-        try? await rclone.configDelete(name: name + "_crypt")
+        // Delete only what THIS run created: the base remote (created or
+        // invalidated-stale) and the crypt overlay. A reused account
+        // section belongs to other drives and is never touched.
+        let reused = state.reusedRemoteName
+        for name in [state.createdRemoteName, state.staleRemoteName, state.createdCryptRemoteName] {
+            guard let name, name != reused else { continue }
+            try? await rclone.configDelete(name: name)
+        }
         state.createdRemoteName = nil
+        state.staleRemoteName = nil
+        state.createdCryptRemoteName = nil
     }
 
     private func cleanError(_ error: Error) -> String {
@@ -692,6 +948,7 @@ struct AddConnectionView: View {
 struct OAuthPane: View {
     let provider: ProviderKind
     let token: String?
+    let accountLabel: String?
     let running: Bool
     let onStart: () -> Void
     let onCancel: () -> Void
@@ -708,9 +965,15 @@ struct OAuthPane: View {
             }
 
             if token != nil {
-                Label("Signed in - account authorized", systemImage: "checkmark.circle.fill")
-                    .foregroundColor(.green)
-                    .font(.callout)
+                if let accountLabel {
+                    Label("Signed in as \(accountLabel)", systemImage: "checkmark.circle.fill")
+                        .foregroundColor(.green)
+                        .font(.callout)
+                } else {
+                    Label("Signed in - account authorized", systemImage: "checkmark.circle.fill")
+                        .foregroundColor(.green)
+                        .font(.callout)
+                }
                 Button("Sign in again") { onStart() }
                     .disabled(running)
             } else if running {
