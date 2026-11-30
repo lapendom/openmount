@@ -1,6 +1,9 @@
 import SwiftUI
 import Combine
 import AppKit
+#if canImport(OpenMountCore)
+import OpenMountCore
+#endif
 
 /// Composition root: builds the service graph once and wires the
 /// dependencies together (binary resolution, network events, wake handling).
