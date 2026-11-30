@@ -98,3 +98,30 @@ executed shell round-trip of the escaping logic).
 - Exactly two operations trigger the macOS admin password dialog; both
   shell commands are built from single-quoted literal arguments (tested
   against injection through an executed shell round-trip).
+
+## Addendum 2026-11-30: multi-account feature
+
+The multi-account drives feature (branch `feat/multi-account-drives`)
+went through the same gate protocol separately: a read-only planning
+pass, implementation with TDD, and a read-only review pass (verdict
+PASS, one S2 and four S3 findings, all remediated in `7d34df9`).
+The counts above (25 checks + 3 mechanism checks, 37 unit tests) refer
+to the v0.1.0 review commit; the branch currently runs 69 unit tests
+and 34 e2e checks + 3 mechanism checks, including a new shared-remote
+lifecycle regression (two encrypted drives on one account remote).
+
+Two scope additions auditors should know about:
+
+- Account identity lookups. After a browser sign-in, OpenMount resolves
+  the account's email to label the drive: it first tries rclone's own
+  `config userinfo` (few backends implement it), then asks the
+  provider's own API (Google Drive `about`, Dropbox
+  `users/get_current_account`) with the access token in an
+  Authorization header over an ephemeral URLSession (no disk cache;
+  never argv, never logged), or decodes the OneDrive token locally.
+  Failures degrade to a user-typed label. These are the only new
+  outbound calls, all to the user's chosen provider.
+- Removal refcounting. A rclone remote section is one account and can
+  be shared by several drives; it is deleted only when the last drive
+  using it is removed. Each encrypted drive owns its own crypt overlay
+  section, allocated uniquely at save time.
