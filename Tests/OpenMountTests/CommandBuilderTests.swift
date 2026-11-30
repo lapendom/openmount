@@ -1,5 +1,8 @@
 import Testing
 import Foundation
+#if canImport(OpenMountCore)
+@testable import OpenMountCore
+#endif
 
 /// The mount command contract: these exact argument vectors are what the
 /// app spawns, verified flag-by-flag against rclone 1.68 ground truth.

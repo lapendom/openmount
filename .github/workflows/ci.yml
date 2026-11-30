@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Swift version
+        run: swift --version
+
+      # Canonical path: Xcode's SwiftPM (healthy toolchains).
+      - name: Build
+        run: swift build
+
+      - name: Run tests (Swift Testing)
+        run: swift test
+
+      # Toolchain-independent path: direct swiftc + standalone runner,
+      # mirroring what the Makefile uses locally.
+      - name: Direct build + tests (swiftc)
+        run: |
+          ./scripts/build.sh release
+          ./scripts/test.sh

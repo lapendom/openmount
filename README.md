@@ -1,5 +1,7 @@
 # OpenMount
 
+[![CI](https://github.com/sulthonzh/openmount/actions/workflows/ci.yml/badge.svg)](https://github.com/sulthonzh/openmount/actions/workflows/ci.yml)
+
 Open-source, lightweight, native macOS menu bar app that mounts cloud storage
 (Google Drive, OneDrive, Dropbox, S3, SFTP) as real volumes under `/Volumes`.
 Powered by [rclone](https://rclone.org). No full-disk syncing: files stream on
@@ -237,14 +239,19 @@ OpenMount requires macOS 13. Current rclone releases require macOS 12+.
 ## Development
 
 ```bash
+git clone https://github.com/sulthonzh/openmount.git
+cd openmount
 make test   # 37 tests: mount command contract, output parsers (validated
             # against real rclone 1.68 output), config store round-trip and
             # migration, process engine (spawn, timeout-kill, streaming),
             # privilege-escaping contract, argv-signature pid matching
+swift test  # canonical SwiftPM path (Xcode 16+ / healthy toolchains)
 ```
 
 For the full end-to-end pipeline check (real rclone, real mount/unmount
-cycle through the app's own MountManager): `./scripts/e2e.sh`.
+cycle through the app's own MountManager): `./scripts/e2e.sh`. See
+[docs/security-review.md](docs/security-review.md) for the independent
+adversarial review this implementation passed.
 
 Project layout:
 
@@ -253,6 +260,9 @@ Package.swift            SwiftPM manifest (Xcode / working SwiftPM)
 Makefile                 build, test, app bundle, install
 scripts/build.sh         direct swiftc build (SwiftPM-free fallback)
 scripts/test.sh          Swift Testing runner (SwiftPM-free fallback)
+scripts/test-runner/     standalone Swift Testing entry point for the above
+scripts/e2e.sh           end-to-end + mechanism checks
+scripts/e2e/             end-to-end harness source
 Packaging/Info.plist     bundle metadata (LSUIElement, min macOS 13)
 Packaging/entitlements.plist
 Sources/OpenMount/       app entry: @main App, AppDelegate, AppModel
@@ -266,7 +276,8 @@ Sources/OpenMountCore/
                          SettingsView, Components
   MenuBarController.swift
   Utilities.swift        loggers, sanitizers, ring buffer, privileged runner
-Tests/OpenMountTests/    Swift Testing suites + standalone runner
+Tests/OpenMountTests/    Swift Testing suites
+docs/                    security review record
 ```
 
 Adding a provider: add a case to `ProviderKind`

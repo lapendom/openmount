@@ -36,7 +36,7 @@ TEST_SOURCES=(
     Tests/OpenMountTests/ParsingTests.swift
     Tests/OpenMountTests/ConfigStoreTests.swift
     Tests/OpenMountTests/ShellTests.swift
-    Tests/OpenMountTests/TestRunner.swift
+    scripts/test-runner/TestRunner.swift
 )
 
 # The Swift Testing macro plugin ships with the toolchain, not the framework.

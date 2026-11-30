@@ -1,5 +1,8 @@
 import Testing
 import Foundation
+#if canImport(OpenMountCore)
+@testable import OpenMountCore
+#endif
 
 @Suite
 @MainActor

@@ -1,5 +1,8 @@
 import Testing
 import Foundation
+#if canImport(OpenMountCore)
+@testable import OpenMountCore
+#endif
 
 /// Parsers validated against captured output of real rclone 1.68.2 runs
 /// and real /sbin/mount output.

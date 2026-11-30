@@ -1,5 +1,8 @@
 import Testing
 import Foundation
+#if canImport(OpenMountCore)
+@testable import OpenMountCore
+#endif
 
 /// Exercises the real process engine on this machine (no mocks):
 /// output capture, exit codes, timeout-kill behavior, line streaming.
