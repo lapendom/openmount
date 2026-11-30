@@ -184,6 +184,15 @@ struct DriveRow: View {
                             .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Color.secondary.opacity(0.4)))
                     }
                 }
+                if let accountLabel = drive.accountLabel {
+                    // Which account this drive mounts (multi-account
+                    // setups): email or user-typed label, never a secret.
+                    Text(accountLabel)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
                 DriveStatusText(runtime: runtime)
                 if let cacheBytes = runtime.cacheBytes,
                    store.settings.showCacheUsage,
@@ -234,7 +243,12 @@ struct DriveRow: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This deletes the connection settings (rclone remote). Files already uploaded to the cloud are untouched.")
+            let others = store.drivesSharingRemote(drive.remoteName, excluding: drive.id)
+            if others.isEmpty {
+                Text("This deletes the connection settings (rclone remote). Files already uploaded to the cloud are untouched.")
+            } else {
+                Text("Only this drive is removed; the account's sign-in is kept because \(others.count) other drive\(others.count == 1 ? "" : "s") still use\(others.count == 1 ? "s" : "") it. Files already uploaded to the cloud are untouched.")
+            }
         }
     }
 
