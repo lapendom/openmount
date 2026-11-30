@@ -1,7 +1,7 @@
 import Testing
 import Foundation
-#if canImport(OpenMountCore)
-@testable import OpenMountCore
+#if canImport(OpenMount)
+@testable import OpenMount
 #endif
 
 /// The mount command contract: these exact argument vectors are what the

@@ -2,6 +2,11 @@
 // OpenMount - open-source macOS menu bar app that mounts cloud storage
 // (Google Drive, OneDrive, Dropbox, S3, SFTP) as native /Volumes drives
 // using rclone as the backend engine.
+//
+// Single executable target (everything in one module, matching the direct
+// swiftc build in scripts/build.sh); the test target depends on the
+// executable and imports it @testable, which SwiftPM has supported since
+// tools 5.5.
 import PackageDescription
 
 let package = Package(
@@ -10,21 +15,14 @@ let package = Package(
         .macOS(.v13)
     ],
     targets: [
-        // Core library: models, persistence, services, SwiftUI views.
-        // Kept separate from the executable so tests can import it and
-        // so the app entry point stays a single thin file.
-        .target(
-            name: "OpenMountCore",
-            path: "Sources/OpenMountCore"
-        ),
         .executableTarget(
             name: "OpenMount",
-            dependencies: ["OpenMountCore"],
-            path: "Sources/OpenMount"
+            path: "Sources",
+            sources: ["OpenMount", "OpenMountCore"]
         ),
         .testTarget(
             name: "OpenMountTests",
-            dependencies: ["OpenMountCore"],
+            dependencies: ["OpenMount"],
             path: "Tests/OpenMountTests"
         ),
     ]
