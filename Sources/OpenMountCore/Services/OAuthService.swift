@@ -4,6 +4,7 @@ enum OAuthError: LocalizedError {
     case tokenNotParsed(output: String)
     case cancelled
     case busy
+    case redirectPortBusy(hint: String)
 
     var errorDescription: String? {
         switch self {
@@ -14,6 +15,13 @@ enum OAuthError: LocalizedError {
             return "Sign-in was cancelled."
         case .busy:
             return "A sign-in is already in progress. Finish or cancel it first."
+        case .redirectPortBusy(let hint):
+            return """
+            The sign-in redirect port 53682 is already in use\(hint.isEmpty ? "" : " (held by \(hint))"). \
+            This usually means a stale sign-in process from an earlier session. \
+            OpenMount clears its own orphans at launch; if this persists, close the other \
+            sign-in or run: kill $(lsof -ti :53682)
+            """
         }
     }
 
@@ -57,6 +65,11 @@ final class OAuthService: ObservableObject {
     func authorize(provider: ProviderKind, rclone: RcloneService) async throws -> String {
         let binary = try rclone.requireBinary()
         guard current == nil else { throw OAuthError.busy }
+        // rclone's built-in OAuth client uses a FIXED redirect port
+        // (127.0.0.1:53682); an orphaned authorize from a previous app
+        // session holds it and every new sign-in dies with
+        // "address already in use". Clear our own orphans first.
+        await clearOrphanedSignIns(binaryPath: binary.path)
         phase = .waitingForBrowser
         defer { if phase == .waitingForBrowser { phase = .idle } }
 
@@ -68,6 +81,13 @@ final class OAuthService: ObservableObject {
 
         _ = await process.exitStatus()
         let output = process.stdoutString() + "\n" + process.stderrString()
+
+        // rclone's fatal "bind: address already in use" for the fixed
+        // redirect port deserves its own actionable message.
+        if Self.outputIndicatesPortConflict(output) {
+            phase = .failed("Sign-in port busy.")
+            throw OAuthError.redirectPortBusy(hint: "")
+        }
 
         guard let token = RcloneService.parseAuthorizeToken(output: output) else {
             if processWasCancelled(output) {
@@ -84,6 +104,47 @@ final class OAuthService: ObservableObject {
 
     func cancel() {
         current?.terminate()
+    }
+
+    // MARK: Stale sign-in cleanup
+
+    /// Detects the fixed redirect port being taken (rclone's built-in
+    /// OAuth client always binds 127.0.0.1:53682).
+    nonisolated static func outputIndicatesPortConflict(_ output: String) -> Bool {
+        output.contains("address already in use")
+    }
+
+    /// Parses `pgrep -fl rclone authorize` output into pids + command
+    /// lines (pure, unit tested).
+    nonisolated static func parseAuthorizeProcessLines(_ output: String) -> [(pid: Int32, command: String)] {
+        var pairs: [(Int32, String)] = []
+        for rawLine in output.split(separator: "\n") {
+            let line = String(rawLine)
+            guard let separator = line.firstIndex(of: " "),
+                  let pid = Int32(line[..<separator]) else { continue }
+            pairs.append((pid, String(line[line.index(after: separator)...])))
+        }
+        return pairs
+    }
+
+    /// Terminates orphaned `rclone authorize` processes spawned by an
+    /// earlier app session that died mid-sign-in (parent PID 1). They
+    /// hold the fixed redirect port forever and block every future
+    /// sign-in. Live-parented processes are never touched: they belong
+    /// to a running app or the user's own terminal.
+    func clearOrphanedSignIns(binaryPath: String) async {
+        guard let outcome = try? await Shell.run("/usr/bin/pgrep", ["-fl", "rclone authorize"], timeout: 10) else {
+            return
+        }
+        for (pid, command) in Self.parseAuthorizeProcessLines(outcome.stdout) {
+            guard command.contains(binaryPath), command.contains(" authorize ") || command.hasSuffix(" authorize") else { continue }
+            // Orphan check: parent PID 1 means the spawning app is gone.
+            guard let parentOutcome = try? await Shell.run("/bin/ps", ["-o", "ppid=", "-p", String(pid)], timeout: 5) else { continue }
+            let ppid = parentOutcome.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard ppid == "1" else { continue }
+            Log.app.info("Clearing orphaned sign-in process \(pid)")
+            Shell.signal(pid: pid, SIGTERM)
+        }
     }
 
     private func processWasCancelled(_ output: String) -> Bool {

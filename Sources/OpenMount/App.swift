@@ -57,6 +57,12 @@ final class AppModel {
         store.load()
         await dependencies.refresh(preferredRclonePath: store.settings.preferredRclonePath)
         await rclone.updateBinary(dependencies.rcloneURL)
+        // Clear `rclone authorize` processes orphaned by a previous app
+        // session before the user tries to sign in again: they hold the
+        // fixed OAuth redirect port (53682) and block every new sign-in.
+        if let binary = rclone.binaryURL {
+            await oauth.clearOrphanedSignIns(binaryPath: binary.path)
+        }
         loginItem.refresh()
         await mounts.reconcileAtLaunch()
         await mounts.mountDrivesFlaggedForLogin()

@@ -221,6 +221,36 @@ struct ParsingTests {
         #expect(AccountIdentityResolver.microsoftEmail(fromAccessToken: jwt) == nil)
     }
 
+    // MARK: OAuth stale sign-in detection
+
+    @Test func authorizeProcessLinesParsePidsAndCommands() {
+        let output = """
+        90088 /usr/local/bin/rclone authorize drive
+        91234 /usr/local/bin/rclone nfsmount gdrive: /Volumes/Drive --volname Drive
+        99999 /Users/x/Library/Application Support/OpenMount/bin/rclone authorize onedrive
+        not-a-pid garbage line
+        """
+        let pairs = OAuthService.parseAuthorizeProcessLines(output)
+        #expect(pairs.count == 3)
+        #expect(pairs[0].pid == 90088)
+        #expect(pairs[0].command == "/usr/local/bin/rclone authorize drive")
+        #expect(pairs[2].pid == 99999)
+        #expect(pairs[2].command.contains("authorize onedrive"))
+    }
+
+    @Test func authorizeProcessLinesRejectEmptyOutput() {
+        #expect(OAuthService.parseAuthorizeProcessLines("").isEmpty)
+        #expect(OAuthService.parseAuthorizeProcessLines("no digits at start\n\n").isEmpty)
+    }
+
+    @Test func portConflictDetectionMatchesRcloneFatalError() {
+        #expect(OAuthService.outputIndicatesPortConflict(
+            "2026/12/01 05:53:41 CRITICAL: Fatal error: config failed to refresh token: failed to start auth webserver: listen tcp 127.0.0.1:53682: bind: address already in use"
+        ))
+        #expect(!OAuthService.outputIndicatesPortConflict("NOTICE: Log in and authorize rclone for access"))
+        #expect(!OAuthService.outputIndicatesPortConflict(""))
+    }
+
     // MARK: OneDrive drive discovery (required, not best-effort)
 
     @Test func parseOneDriveDriveFromMeDriveResponse() {
