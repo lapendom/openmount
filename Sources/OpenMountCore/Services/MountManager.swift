@@ -303,7 +303,13 @@ final class MountManager: ObservableObject {
                 _ = try? await rclone.unmountVolume(at: drive.mountPath, force: true)
             }
         }
-        try await rclone.configDelete(name: drive.remoteName)
+        // The base remote is one account's sign-in and may be shared by
+        // several drives (multi-account setups mount one account more
+        // than once): delete it only when this was its last drive. The
+        // crypt overlay is per-drive and always dies with the drive.
+        if store.drivesSharingRemote(drive.remoteName, excluding: drive.id).isEmpty {
+            try await rclone.configDelete(name: drive.remoteName)
+        }
         if let cryptRemote = drive.cryptRemoteName {
             try? await rclone.configDelete(name: cryptRemote)
         }

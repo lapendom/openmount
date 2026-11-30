@@ -83,6 +83,39 @@ struct CommandBuilderTests {
         #expect(args[3] == "gdrive_crypt:")
     }
 
+    @Test func cryptDriveWithStoredSectionMountsThatSection() {
+        // Two encrypted drives share one account remote: each mounts its
+        // own stored crypt overlay, never the other drive's.
+        var drive = makeDrive(crypt: true)
+        drive.cryptSectionName = "gdrive_crypt-2"
+        let args = RcloneService.mountArguments(
+            drive: drive,
+            backend: .nfs,
+            configPath: "/conf",
+            logFile: "/log"
+        )
+        #expect(args[3] == "gdrive_crypt-2:")
+    }
+
+    @Test func processSignatureDistinguishesDrivesSharingARemote() {
+        // Characterization: two drives on one account remote stay
+        // distinguishable through mount path + volname in the signature.
+        let a = CloudDrive(name: "Drive A", remoteName: "gdrive", provider: .googleDrive, mountPath: "/Volumes/Drive A")
+        var b = CloudDrive(name: "Drive B", remoteName: "gdrive", provider: .googleDrive, mountPath: "/Volumes/Drive B")
+        b.crypt = CryptSettings()
+        b.cryptSectionName = "gdrive_crypt-2"
+
+        let signatureA = RcloneService.processSignature(drive: a)
+        let signatureB = RcloneService.processSignature(drive: b)
+        #expect(signatureA == "gdrive: /Volumes/Drive A --volname")
+        #expect(signatureB == "gdrive_crypt-2: /Volumes/Drive B --volname")
+        #expect(signatureA != signatureB)
+
+        let lineB = "/usr/local/bin/rclone nfsmount gdrive_crypt-2: /Volumes/Drive B --volname Drive B --vfs-cache-mode full"
+        #expect(lineB.contains(signatureB))
+        #expect(!lineB.contains(signatureA))
+    }
+
     @Test func extraArgumentsAppendedVerbatim() {
         let args = RcloneService.mountArguments(
             drive: makeDrive(extra: "--vfs-read-chunk-streams 4"),

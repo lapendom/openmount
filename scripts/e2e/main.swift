@@ -190,6 +190,75 @@ struct E2ERunner {
             check(false, "foreign mount test setup failed")
         }
 
+        // 9. Shared-remote multi-account regression: two encrypted drives
+        // on ONE account remote (a second alias, so the section-3 drive
+        // does not count as a third sharer), each with its own crypt
+        // overlay. Removing one drive must keep the other drive mounted
+        // and its overlay intact; removing the last drive deletes the
+        // remote.
+        do {
+            try await rclone.configCreate(name: "e2esrc2", type: "alias", parameters: ["remote": sourceDir.path])
+
+            let mountA = workRoot.appendingPathComponent("mnt-a", isDirectory: true)
+            let mountB = workRoot.appendingPathComponent("mnt-b", isDirectory: true)
+            try fm.createDirectory(at: mountA, withIntermediateDirectories: true)
+            try fm.createDirectory(at: mountB, withIntermediateDirectories: true)
+
+            // Interleave allocation with upserts exactly like the wizard:
+            // each save allocates against the names taken so far.
+            let cryptAName = store.uniqueCryptRemoteName(remoteName: "e2esrc2")
+            let passwordA = try await rclone.obscure("e2e-password-a")
+            try await rclone.configCreate(name: cryptAName, type: "crypt", parameters: [
+                "remote": "e2esrc2:", "filename_encryption": "standard",
+                "directory_name_encryption": "true", "password": passwordA,
+            ], obscure: true)
+            var driveA = CloudDrive(name: "E2E Shared A", remoteName: "e2esrc2", provider: .s3, mountPath: mountA.path)
+            driveA.crypt = CryptSettings()
+            driveA.cryptSectionName = cryptAName
+            driveA.mountAtLogin = false
+            driveA.vfs.cacheMode = .writes
+            store.upsert(driveA)
+
+            let cryptBName = store.uniqueCryptRemoteName(remoteName: "e2esrc2")
+            let passwordB = try await rclone.obscure("e2e-password-b")
+            try await rclone.configCreate(name: cryptBName, type: "crypt", parameters: [
+                "remote": "e2esrc2:", "filename_encryption": "standard",
+                "directory_name_encryption": "true", "password": passwordB,
+            ], obscure: true)
+            var driveB = CloudDrive(name: "E2E Shared B", remoteName: "e2esrc2", provider: .s3, mountPath: mountB.path)
+            driveB.crypt = CryptSettings()
+            driveB.cryptSectionName = cryptBName
+            driveB.mountAtLogin = false
+            driveB.vfs.cacheMode = .writes
+            store.upsert(driveB)
+
+            check(cryptAName != cryptBName, "crypt overlay allocation is unique per drive (got \(cryptAName), \(cryptBName))")
+
+            await mounts.mount(driveA)
+            await mounts.mount(driveB)
+            let sharedDeadline = Date().addingTimeInterval(35)
+            while Date() < sharedDeadline
+                && (mounts.phase(for: driveA.id) != .mounted || mounts.phase(for: driveB.id) != .mounted) {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+            check(mounts.phase(for: driveA.id) == .mounted, "shared-remote drive A mounts through its own crypt overlay")
+            check(mounts.phase(for: driveB.id) == .mounted, "shared-remote drive B mounts through its own crypt overlay")
+
+            try await mounts.deleteDrive(driveB)
+            let dumpAfterB = (try? await rclone.configDump()) ?? [:]
+            check(dumpAfterB["e2esrc2"] != nil, "removing one shared drive keeps the account remote")
+            check(dumpAfterB[cryptAName] != nil, "the surviving drive's crypt overlay is intact")
+            check(dumpAfterB[cryptBName] == nil, "the removed drive's crypt overlay is deleted")
+            check(mounts.phase(for: driveA.id) == .mounted, "the surviving shared drive stays mounted after the other is removed")
+
+            try await mounts.deleteDrive(driveA)
+            let dumpAfterA = (try? await rclone.configDump()) ?? [:]
+            check(dumpAfterA["e2esrc2"] == nil, "removing the last drive deletes the account remote")
+            check(dumpAfterA[cryptAName] == nil, "removing the last drive deletes its crypt overlay")
+        } catch {
+            check(false, "shared-remote section failed: \(error.localizedDescription)")
+        }
+
         print(failures.isEmpty ? "E2E: ALL CHECKS PASSED" : "E2E: \(failures.count) CHECK(S) FAILED")
         return failures.isEmpty ? 0 : 1
     }
