@@ -130,6 +130,18 @@ struct VFSStats: Decodable, Equatable {
     let inUse: Int?
 }
 
+/// Account identity reported by `rclone config userinfo` for backends
+/// that implement it. Display metadata only - never a credential.
+struct AccountIdentity: Equatable {
+    let email: String?
+    let name: String?
+
+    /// Email preferred, full name as fallback, empty when neither exists.
+    var label: String {
+        email ?? name ?? ""
+    }
+}
+
 // MARK: - RcloneService
 
 /// Owns everything rclone: binary resolution, the app's own rclone config
@@ -238,6 +250,22 @@ final class RcloneService: ObservableObject {
         guard outcome.succeeded else {
             throw RcloneError.connectionFailed(remote: remote, output: outcome.stderr)
         }
+    }
+
+    /// Best-effort account identity for a configured remote, via rclone's
+    /// own `config userinfo`. Only some backends implement the feature
+    /// (jottacloud, seafile, ...); drive/onedrive/dropbox do not - the
+    /// caller falls back to the provider-native lookup and finally to a
+    /// user-typed label. Never surfaces stderr, never logs the identity.
+    func configUserInfo(remote: String) async -> AccountIdentity? {
+        guard let outcome = try? await runRclone(["--config", configURL.path, "config", "userinfo", remote], timeout: 30),
+              outcome.succeeded,
+              let identity = Self.parseUserInfo(output: outcome.stdout) else {
+            Log.config.info("Account identity for \(remote, privacy: .public): unavailable")
+            return nil
+        }
+        Log.config.info("Account identity for \(remote, privacy: .public): resolved")
+        return identity
     }
 
     // MARK: Mount command construction (pure, unit tested)
@@ -498,6 +526,52 @@ final class RcloneService: ObservableObject {
         let token = afterMarker[..<endMarker.lowerBound]
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return token.isEmpty ? nil : token
+    }
+
+    /// Parses `rclone config userinfo` output. rclone prints either JSON
+    /// (with `--json`) or sorted, right-aligned `key: value` lines
+    /// (verified against rclone's own `fmt "%*s: %s"` printer). Keys are
+    /// matched case-insensitively; the label is the email, else the name.
+    /// Returns nil when neither yields a usable value.
+    nonisolated static func parseUserInfo(output: String) -> AccountIdentity? {
+        var email: String?
+        var name: String?
+
+        // JSON shape: slice from the first { to the last } and decode as a
+        // flat string map (rclone serializes map[string]string).
+        if let open = output.firstIndex(of: "{"), let close = output.lastIndex(of: "}"), open < close {
+            let slice = output[open...close]
+            if let data = String(slice).data(using: .utf8),
+               let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: String] {
+                for (key, value) in object {
+                    assignUserInfoValue(value, lowercasedKey: key.lowercased(), email: &email, name: &name)
+                }
+            }
+        }
+
+        // Key: value lines (rclone's default printer, also a safe fallback
+        // when the JSON decode failed).
+        for line in output.split(separator: "\n") {
+            guard let separator = line.firstIndex(of: ":") else { continue }
+            let key = line[..<separator].trimmingCharacters(in: .whitespaces).lowercased()
+            let value = line[line.index(after: separator)...].trimmingCharacters(in: .whitespaces)
+            assignUserInfoValue(value, lowercasedKey: key, email: &email, name: &name)
+        }
+
+        let identity = AccountIdentity(email: email, name: name)
+        return identity.label.isEmpty ? nil : identity
+    }
+
+    nonisolated private static func assignUserInfoValue(_ value: String, lowercasedKey key: String, email: inout String?, name: inout String?) {
+        guard !value.isEmpty else { return }
+        switch key {
+        case "email", "emailaddress", "useremail":
+            if email == nil { email = value }
+        case "name", "displayname", "fullname":
+            if name == nil { name = value }
+        default:
+            break
+        }
     }
 
     private func runRclone(_ arguments: [String], timeout: TimeInterval) async throws -> ExecOutcome {

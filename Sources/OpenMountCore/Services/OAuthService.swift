@@ -85,3 +85,131 @@ final class OAuthService: ObservableObject {
             || output.lowercased().contains("context canceled")
     }
 }
+
+// MARK: - Account identity resolution
+
+/// Resolves the signed-in account's display label, best effort:
+///
+/// 1. rclone's own `config userinfo` on the freshly created remote
+///    (works for backends that implement the feature: jottacloud,
+///    seafile, ...).
+/// 2. The provider's own API with the just-minted access token:
+///    Google Drive `about` (emailAddress), Dropbox
+///    `users/get_current_account`, OneDrive offline decode of the
+///    access token JWT (preferred_username). All URLs are compile-time
+///    constants on the provider's own domain.
+/// 3. Nothing - the wizard degrades to an editable label.
+///
+/// The access token rides in the Authorization header only: never argv,
+/// never logs, never persisted anywhere new (rclone.conf keeps being the
+/// single store). Failures are silent by design; the email itself is
+/// never logged.
+enum AccountIdentityResolver {
+    private static let googleAboutURL = URL(string: "https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)")!
+    private static let dropboxAccountURL = URL(string: "https://api.dropboxapi.com/2/users/get_current_account")!
+    private static let requestTimeout: TimeInterval = 8
+
+    /// Full resolution chain for the wizard's account step.
+    static func resolve(provider: ProviderKind, remoteName: String?, tokenJSON: String?, rclone: RcloneService) async -> String? {
+        if let remoteName, let identity = await rclone.configUserInfo(remote: remoteName + ":") {
+            return identity.label
+        }
+        guard provider.authKind == .oauth,
+              let accessToken = parseAccessToken(from: tokenJSON ?? "") else {
+            return nil
+        }
+        switch provider {
+        case .googleDrive:
+            return await googleEmail(accessToken: accessToken)
+        case .dropbox:
+            return await dropboxEmail(accessToken: accessToken)
+        case .oneDrive:
+            return microsoftEmail(fromAccessToken: accessToken)
+        case .s3, .sftp:
+            return nil
+        }
+    }
+
+    // MARK: Token parsing (pure)
+
+    /// Extracts the access token from the `rclone authorize` token blob.
+    static func parseAccessToken(from tokenJSON: String) -> String? {
+        guard let data = tokenJSON.data(using: .utf8),
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let token = object["access_token"] as? String,
+              !token.isEmpty else {
+            return nil
+        }
+        return token
+    }
+
+    /// `{"user":{"emailAddress":"..."}}` from the Drive v3 about endpoint.
+    static func googleEmail(from data: Data) -> String? {
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let user = object["user"] as? [String: Any],
+              let email = user["emailAddress"] as? String,
+              !email.isEmpty else {
+            return nil
+        }
+        return email
+    }
+
+    /// `{"email":"..."}` from Dropbox users/get_current_account.
+    static func dropboxEmail(from data: Data) -> String? {
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let email = object["email"] as? String,
+              !email.isEmpty else {
+            return nil
+        }
+        return email
+    }
+
+    /// Offline decode of a Microsoft Entra access token JWT (three
+    /// dot-separated base64url segments). Identity claims only - no
+    /// signature verification, this is display metadata, not auth.
+    static func microsoftEmail(fromAccessToken token: String) -> String? {
+        let segments = token.split(separator: ".")
+        guard segments.count == 3, !segments[1].isEmpty else { return nil }
+        var base64 = segments[1]
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        while base64.count % 4 != 0 { base64 += "=" }
+        guard let data = Data(base64Encoded: base64),
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return nil
+        }
+        for claim in ["preferred_username", "email", "upn"] {
+            if let value = object[claim] as? String, !value.isEmpty {
+                return value
+            }
+        }
+        return nil
+    }
+
+    // MARK: Provider lookups (thin; failures are silent)
+
+    private static func googleEmail(accessToken: String) async -> String? {
+        var request = URLRequest(url: googleAboutURL)
+        request.timeoutInterval = requestTimeout
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            return nil
+        }
+        return googleEmail(from: data)
+    }
+
+    private static func dropboxEmail(accessToken: String) async -> String? {
+        var request = URLRequest(url: dropboxAccountURL)
+        request.timeoutInterval = requestTimeout
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            return nil
+        }
+        return dropboxEmail(from: data)
+    }
+}

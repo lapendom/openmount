@@ -111,4 +111,113 @@ struct ParsingTests {
         #expect(a.password.count == 32)
         #expect(a.user.allSatisfy { $0.isHexDigit })
     }
+
+    // MARK: account identity - rclone config userinfo
+
+    @Test func parseUserInfoFromJSONOutput() {
+        let output = """
+        {
+            "email": "me@example.com",
+            "name": "John Doe"
+        }
+        """
+        let identity = RcloneService.parseUserInfo(output: output)
+        #expect(identity?.email == "me@example.com")
+        #expect(identity?.name == "John Doe")
+        #expect(identity?.label == "me@example.com")
+    }
+
+    @Test func parseUserInfoFromAlignedKeyValueLines() {
+        // rclone's own printer: keys sorted, right-aligned to the longest
+        // key width (fmt "%*s: %s").
+        let output = """
+        AccountType: PERSONAL
+              Email: me@example.com
+               Name: John Doe
+        """
+        let identity = RcloneService.parseUserInfo(output: output)
+        #expect(identity?.email == "me@example.com")
+        #expect(identity?.name == "John Doe")
+    }
+
+    @Test func parseUserInfoKeyMatchingIsCaseInsensitive() {
+        let identity = RcloneService.parseUserInfo(output: "EMAIL: a@b.c\nname: Zed")
+        #expect(identity?.email == "a@b.c")
+        #expect(identity?.label == "a@b.c")
+    }
+
+    @Test func parseUserInfoFallsBackToNameOnly() {
+        let identity = RcloneService.parseUserInfo(output: "Name: Zed")
+        #expect(identity?.email == nil)
+        #expect(identity?.label == "Zed")
+    }
+
+    @Test func parseUserInfoWithLeadingNoiseBeforeJSON() {
+        let output = "2026/11/30 16:00:00 NOTICE: something\n{\"email\":\"x@y.z\"}\n"
+        #expect(RcloneService.parseUserInfo(output: output)?.email == "x@y.z")
+    }
+
+    @Test(arguments: ["", "rclone broke", "{}", "Email:   \nName:  "])
+    func parseUserInfoRejectsUnusableOutput(_ output: String) {
+        #expect(RcloneService.parseUserInfo(output: output) == nil)
+    }
+
+    // MARK: account identity - provider token lookup (plan B)
+
+    @Test func parseAccessTokenFromAuthorizeBlob() {
+        let blob = #"{"access_token":"ya29.a0ARrdaM","token_type":"Bearer","refresh_token":"1//09xyz","expiry":"2026-11-30T21:00:00.000Z"}"#
+        #expect(AccountIdentityResolver.parseAccessToken(from: blob) == "ya29.a0ARrdaM")
+    }
+
+    @Test(arguments: ["", "not json", #"{"token_type":"Bearer"}"#, #"{"access_token":""}"#])
+    func parseAccessTokenRejectsUnusableBlobs(_ blob: String) {
+        #expect(AccountIdentityResolver.parseAccessToken(from: blob) == nil)
+    }
+
+    @Test func googleEmailFromAboutResponse() {
+        let data = Data(#"{"user":{"emailAddress":"me@gmail.com"}}"#.utf8)
+        #expect(AccountIdentityResolver.googleEmail(from: data) == "me@gmail.com")
+    }
+
+    @Test func googleEmailRejectsMalformedResponses() {
+        #expect(AccountIdentityResolver.googleEmail(from: Data("garbage".utf8)) == nil)
+        #expect(AccountIdentityResolver.googleEmail(from: Data(#"{"user":{}}"#.utf8)) == nil)
+        #expect(AccountIdentityResolver.googleEmail(from: Data(#"{"user":{"emailAddress":""}}"#.utf8)) == nil)
+    }
+
+    @Test func dropboxEmailFromAccountResponse() {
+        let data = Data(#"{"account_id":"dbid:AAA","email":"me@dropbox.com","name":{"display_name":"Me"}}"#.utf8)
+        #expect(AccountIdentityResolver.dropboxEmail(from: data) == "me@dropbox.com")
+    }
+
+    @Test func dropboxEmailRejectsMalformedResponses() {
+        #expect(AccountIdentityResolver.dropboxEmail(from: Data("nope".utf8)) == nil)
+        #expect(AccountIdentityResolver.dropboxEmail(from: Data(#"{"email":""}"#.utf8)) == nil)
+    }
+
+    @Test func microsoftEmailFromJWTPayload() {
+        // Entra-style access token: header.payload.signature. The payload
+        // carries preferred_username. Fixture uses standard base64; the
+        // parser normalizes base64url variants.
+        let payload = #"{"aud":"https://graph.microsoft.com","preferred_username":"me@outlook.com"}"#
+        let encoded = Data(payload.utf8).base64EncodedString()
+        let jwt = "eyJhbGciOiJSUzI1NiJ9.\(encoded).c2lnbmF0dXJl"
+        #expect(AccountIdentityResolver.microsoftEmail(fromAccessToken: jwt) == "me@outlook.com")
+    }
+
+    @Test func microsoftEmailReadsFallbackClaims() {
+        let payload = #"{"email":"me@hotmail.com"}"#
+        let encoded = Data(payload.utf8).base64EncodedString()
+        let jwt = "h.\(encoded).s"
+        #expect(AccountIdentityResolver.microsoftEmail(fromAccessToken: jwt) == "me@hotmail.com")
+    }
+
+    @Test func microsoftEmailRejectsOpaqueOrClaimlessTokens() {
+        #expect(AccountIdentityResolver.microsoftEmail(fromAccessToken: "opaque-access-token-without-segments") == nil)
+        #expect(AccountIdentityResolver.microsoftEmail(fromAccessToken: "a.b") == nil)
+        // Valid JWT shape, but the payload carries no identity claims.
+        let payload = #"{"aud":"https://graph.microsoft.com"}"#
+        let jwt = "h.\(Data(payload.utf8).base64EncodedString()).s"
+        #expect(AccountIdentityResolver.microsoftEmail(fromAccessToken: jwt) == nil)
+    }
 }
