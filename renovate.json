@@ -1,0 +1,14 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "schedule": ["weekly"],
+  "labels": ["dependencies"],
+  "packageRules": [
+    {
+      "description": "GitHub Actions updates: weekly, automerge patch and minor",
+      "matchManagers": ["github-actions"],
+      "automerge": true,
+      "automergeType": "pr"
+    }
+  ]
+}
