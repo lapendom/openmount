@@ -109,6 +109,15 @@ enum AccountIdentityResolver {
     private static let dropboxAccountURL = URL(string: "https://api.dropboxapi.com/2/users/get_current_account")!
     private static let requestTimeout: TimeInterval = 8
 
+    /// Ephemeral session: no on-disk cache, no persistent storage - the
+    /// bearer token (request header) and the response (the email) must
+    /// never be written anywhere; rclone.conf stays their only home.
+    private static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = requestTimeout
+        return URLSession(configuration: configuration)
+    }()
+
     /// Full resolution chain for the wizard's account step.
     static func resolve(provider: ProviderKind, remoteName: String?, tokenJSON: String?, rclone: RcloneService) async -> String? {
         if let remoteName, let identity = await rclone.configUserInfo(remote: remoteName + ":") {
@@ -192,7 +201,7 @@ enum AccountIdentityResolver {
         var request = URLRequest(url: googleAboutURL)
         request.timeoutInterval = requestTimeout
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await session.data(for: request),
               let http = response as? HTTPURLResponse,
               (200..<300).contains(http.statusCode) else {
             return nil
@@ -205,7 +214,7 @@ enum AccountIdentityResolver {
         request.timeoutInterval = requestTimeout
         request.httpMethod = "POST"
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await session.data(for: request),
               let http = response as? HTTPURLResponse,
               (200..<300).contains(http.statusCode) else {
             return nil

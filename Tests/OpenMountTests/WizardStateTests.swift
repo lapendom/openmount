@@ -93,4 +93,18 @@ struct WizardStateTests {
         state.credentials["endpoint"] = "s3.example.com"
         #expect(state.suggestedCredentialLabel == nil)
     }
+
+    @Test func tokenIsRejectedWhenProviderChangedDuringSignIn() {
+        // A token captured for one provider must never be paired with
+        // another provider's remote or sent to the wrong provider's
+        // identity API.
+        var state = WizardState()
+        state.provider = .googleDrive
+        #expect(state.acceptsToken(for: .googleDrive))
+        #expect(!state.acceptsToken(for: .dropbox))
+
+        state.select(provider: .dropbox)
+        #expect(!state.acceptsToken(for: .googleDrive))
+        #expect(state.acceptsToken(for: .dropbox))
+    }
 }

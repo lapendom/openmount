@@ -105,16 +105,27 @@ struct WizardState {
         invalidateCreatedRemote()
         return true
     }
+
+    /// Whether a token captured for `provider` is still usable: the
+    /// wizard's provider must not have changed while the browser flow
+    /// was open - otherwise the token would be paired with a remote of
+    /// the wrong type and sent to the wrong provider's identity API.
+    func acceptsToken(for provider: ProviderKind) -> Bool {
+        self.provider == provider
+    }
 }
 
 enum WizardError: LocalizedError {
     case noToken
+    case providerChanged(signedIn: ProviderKind, current: ProviderKind)
     case validation(String)
 
     var errorDescription: String? {
         switch self {
         case .noToken:
             return "Sign in first - the OAuth token is missing."
+        case .providerChanged(let signedIn, let current):
+            return "You signed in with \(signedIn.displayName), but the wizard now targets \(current.displayName). Start the \(current.displayName) sign-in again."
         case .validation(let message):
             return message
         }
@@ -147,6 +158,10 @@ struct AddConnectionView: View {
     @State private var errorMessage: String?
     @State private var saved = false
     @State private var working = false
+    /// Set on cancel/dismiss: an in-flight sign-in Task must not create
+    /// a remote for a wizard the user has already closed (it would
+    /// leave an orphan section holding a live token).
+    @State private var cancelled = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -175,6 +190,8 @@ struct AddConnectionView: View {
         }
         .onDisappear {
             if !saved {
+                cancelled = true
+                oauth.cancel()
                 Task { await cleanupOnCancel() }
             }
         }
@@ -191,6 +208,8 @@ struct AddConnectionView: View {
             }
             Spacer()
             Button("Cancel") {
+                cancelled = true
+                oauth.cancel()
                 Task {
                     await cleanupOnCancel()
                     dismiss()
@@ -273,6 +292,10 @@ struct AddConnectionView: View {
                 ForEach(ProviderKind.allCases) { provider in
                     ProviderCard(provider: provider, isSelected: state.provider == provider) {
                         if state.select(provider: provider) {
+                            // Switching providers mid-sign-in aborts the
+                            // browser flow: its token would belong to the
+                            // old provider (and startOAuth discards it).
+                            oauth.cancel()
                             testState = .notRun
                         }
                     }
@@ -333,6 +356,7 @@ struct AddConnectionView: View {
                 }
                 .pickerStyle(.menu)
                 .frame(width: 280)
+                .disabled(oauthRunning)
             }
         }
     }
@@ -516,9 +540,19 @@ struct AddConnectionView: View {
     private func startOAuth() {
         oauthRunning = true
         errorMessage = nil
+        // Captured up front: the provider the browser flow signs in
+        // with. If the user switches providers while the browser is
+        // open, the resulting token belongs to a different provider
+        // than the remote that would be created for it - discard it.
+        let signingInProvider = state.provider
         Task {
             do {
-                let token = try await oauth.authorize(provider: state.provider, rclone: rclone)
+                let token = try await oauth.authorize(provider: signingInProvider, rclone: rclone)
+                guard !cancelled else { return }
+                guard state.acceptsToken(for: signingInProvider) else {
+                    state.oauthToken = nil
+                    throw WizardError.providerChanged(signedIn: signingInProvider, current: state.provider)
+                }
                 // A previously created remote holds the previous token:
                 // queue it for deletion before anything else touches it.
                 state.invalidateCreatedRemote()

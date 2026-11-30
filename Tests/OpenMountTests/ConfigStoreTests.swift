@@ -269,4 +269,20 @@ final class ConfigStoreTests {
         #expect(accounts[1].label == "me@example.com")
         #expect(accounts[1].driveCount == 1)
     }
+
+    @Test func labelLessAccountsFallBackToTheFirstDriveName() {
+        let store = ConfigStore(directory: makeTempDirectory())
+
+        // Two v0.1.0-era accounts without labels: their picker rows must
+        // still be distinguishable (first drive name, never a duplicate
+        // "Saved account" placeholder).
+        let a = CloudDrive(name: "Google Drive", remoteName: "gdrive", provider: .googleDrive, mountPath: "/Volumes/Google Drive")
+        let c = CloudDrive(name: "Personal", remoteName: "gdrive-personal", provider: .googleDrive, mountPath: "/Volumes/Personal")
+        store.upsert(a)
+        store.upsert(c)
+
+        let accounts = store.existingAccounts(for: .googleDrive)
+        #expect(accounts.map(\.title) == ["Google Drive", "Personal"])
+        #expect(accounts.map(\.firstDriveName) == ["Google Drive", "Personal"])
+    }
 }

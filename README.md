@@ -268,12 +268,13 @@ OpenMount requires macOS 13. Current rclone releases require macOS 12+.
 ```bash
 git clone https://github.com/sulthonzh/openmount.git
 cd openmount
-make test   # 67 tests: mount command contract, output parsers (validated
+make test   # 69 tests: mount command contract, output parsers (validated
             # against real rclone 1.68 output), config store round-trip and
             # migration, shared-remote account queries, wizard state
-            # (stale-remote invalidation, reuse, labels), process engine
-            # (spawn, timeout-kill, streaming), privilege-escaping
-            # contract, argv-signature pid matching
+            # (stale-remote invalidation, reuse, labels, provider-switch
+            # token guard), process engine (spawn, timeout-kill,
+            # streaming), privilege-escaping contract, argv-signature pid
+            # matching
 swift test  # canonical SwiftPM path (Xcode 16+ / healthy toolchains)
 ```
 

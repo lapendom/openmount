@@ -33,9 +33,13 @@ struct ExistingAccount: Identifiable, Equatable {
     let remoteName: String
     let label: String?
     let driveCount: Int
+    /// Name of the first drive using this account: the display fallback
+    /// when no label is known (legacy v0.1.0 accounts), so two label-less
+    /// accounts of one provider stay distinguishable in the picker.
+    let firstDriveName: String?
 
     var id: String { remoteName }
-    var title: String { label ?? "Saved account" }
+    var title: String { label ?? firstDriveName ?? remoteName }
 }
 
 /// Application Support persistence: the drive list plus app settings as one
@@ -164,13 +168,18 @@ final class ConfigStore: ObservableObject {
 
     /// Accounts already configured for a provider, in first-use order,
     /// grouped by remote section. The label is the group's first
-    /// non-empty account label.
+    /// non-empty account label; label-less groups fall back to the
+    /// first drive's name so they stay distinguishable.
     func existingAccounts(for provider: ProviderKind) -> [ExistingAccount] {
         var order: [String] = []
         var counts: [String: Int] = [:]
         var labels: [String: String] = [:]
+        var firstDriveNames: [String: String] = [:]
         for drive in drives where drive.provider == provider {
-            if counts[drive.remoteName] == nil { order.append(drive.remoteName) }
+            if counts[drive.remoteName] == nil {
+                order.append(drive.remoteName)
+                firstDriveNames[drive.remoteName] = drive.name
+            }
             counts[drive.remoteName, default: 0] += 1
             if labels[drive.remoteName] == nil,
                let label = drive.accountLabel?.trimmingCharacters(in: .whitespaces),
@@ -179,7 +188,12 @@ final class ConfigStore: ObservableObject {
             }
         }
         return order.map { remote in
-            ExistingAccount(remoteName: remote, label: labels[remote], driveCount: counts[remote] ?? 0)
+            ExistingAccount(
+                remoteName: remote,
+                label: labels[remote],
+                driveCount: counts[remote] ?? 0,
+                firstDriveName: firstDriveNames[remote]
+            )
         }
     }
 
