@@ -57,6 +57,10 @@ Think Mountain Duck or CloudMounter, but open source, native, and kext-less.
 - Guided connection wizard: browser OAuth sign-in for Google Drive,
   OneDrive, and Dropbox; credential forms for S3 and SFTP. No terminal
   needed.
+- Multiple accounts per provider: add as many Google, Microsoft, or
+  Dropbox accounts as you like. Each drive shows which account it
+  mounts, and a new drive can reuse an already signed-in account
+  without another browser round trip.
 - Optional rclone **crypt** overlay on any drive: client-side encryption
   with encrypted file and directory names, passwords obscured by rclone.
 - **Kext-less by default**: the rclone NFS engine mounts without kernel
@@ -129,9 +133,13 @@ metadata used by `make app` lives in `Packaging/Info.plist`.
    it; if rclone is missing, the popover shows a "Get Started" card that
    opens the onboarding window (install rclone, optionally FUSE-T).
 2. Add a connection: "+" in the popover header opens the wizard:
-   - Pick a provider.
+   - Pick a provider. Accounts of that provider you already connected
+     are offered for reuse; picking one adds a drive without a second
+     sign-in.
    - Sign in with your browser (Google, Microsoft, Dropbox) or fill in
-     credentials (S3 access keys, SFTP host/user/key).
+     credentials (S3 access keys, SFTP host/user/key). After sign-in,
+     OpenMount shows which account you are signed in as (resolved from
+     the provider; rename it if you like).
    - Choose drive name, mount engine, VFS preset, read-only, mount at
      login; advanced settings for cache size, age, chunking, extra rclone
      flags.
@@ -185,7 +193,9 @@ metadata used by `make app` lives in `Packaging/Info.plist`.
   `~/Library/Application Support/OpenMount/rclone.conf` (mode 0600),
   exactly like rclone itself stores them: passwords are obscured with
   `rclone obscure`, OAuth tokens are stored as JSON inside that file.
-  OpenMount never logs tokens, passwords, or RC credentials.
+  OpenMount never logs tokens, passwords, RC credentials, or account
+  identities. The account label shown in the UI (an email address) is
+  display metadata stored in `config.json`.
 - Exactly two operations ever ask for your administrator password:
   creating a mount point directory under `/Volumes` (`mkdir` + `chown`,
   once per drive) and installing the FUSE-T package (`installer`).
@@ -204,7 +214,12 @@ metadata used by `make app` lives in `Packaging/Info.plist`.
   with the built-in client cannot refresh against a custom one.
 - No telemetry, no analytics, no network calls except to your chosen
   cloud providers, rclone's download server, and the FUSE-T GitHub
-  release API during installs.
+  release API during installs. To show which account you signed in as,
+  OpenMount asks the provider itself (Google Drive `about`, Dropbox
+  account info; OneDrive is decoded locally from the token; rclone's
+  own `config userinfo` is tried first when the backend supports it)
+  using the token it just stored for you - nothing else, nobody else.
+  If every lookup fails, you simply type the label yourself.
 
 ## FAQ
 
@@ -231,7 +246,19 @@ OpenMount keeps its own `rclone.conf` in its Application Support folder
 so it never touches your terminal setup. To adopt an existing remote,
 either re-add it through the wizard, or run OpenMount's rclone against
 your config file manually (`rclone --config ~/.config/rclone/rclone.conf
-config dump` and copy the section).
+config dump` and copy the section). Note that wizard-created sections
+are named after the provider (`google-drive`, `google-drive-2`, ...),
+not the volume name.
+
+**Can I mount the same account twice?**
+Yes. Add a second drive and pick the existing account in the wizard:
+both drives share one sign-in. Two things to know: both mounts share
+rclone's VFS cache directory for that remote, and when both are
+encrypted, each drive gets its own crypt overlay automatically.
+Removing one drive never removes the shared sign-in until the last
+drive using it is removed. If you ever downgrade to OpenMount v0.1.0,
+remove second encrypted drives on a reused account first (cloud data
+is untouched).
 
 **macOS 12 or older?**
 OpenMount requires macOS 13. Current rclone releases require macOS 12+.
@@ -241,10 +268,12 @@ OpenMount requires macOS 13. Current rclone releases require macOS 12+.
 ```bash
 git clone https://github.com/sulthonzh/openmount.git
 cd openmount
-make test   # 37 tests: mount command contract, output parsers (validated
+make test   # 67 tests: mount command contract, output parsers (validated
             # against real rclone 1.68 output), config store round-trip and
-            # migration, process engine (spawn, timeout-kill, streaming),
-            # privilege-escaping contract, argv-signature pid matching
+            # migration, shared-remote account queries, wizard state
+            # (stale-remote invalidation, reuse, labels), process engine
+            # (spawn, timeout-kill, streaming), privilege-escaping
+            # contract, argv-signature pid matching
 swift test  # canonical SwiftPM path (Xcode 16+ / healthy toolchains)
 ```
 
