@@ -16,6 +16,11 @@ enum MountPhase: Equatable {
     var isMountedLike: Bool {
         self == .mounted
     }
+
+    var isFailure: Bool {
+        if case .failed = self { return true }
+        return false
+    }
 }
 
 /// One line of the macOS mount table (/sbin/mount output), parsed.

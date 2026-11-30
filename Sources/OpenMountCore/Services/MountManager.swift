@@ -277,6 +277,46 @@ final class MountManager: ObservableObject {
         }
     }
 
+    // MARK: - Re-authorization
+
+    /// Re-runs the browser sign-in for an OAuth drive's account and
+    /// stores the fresh token in the (possibly shared) remote section -
+    /// every drive on that account benefits - then remounts. For
+    /// OneDrive the default drive is re-discovered and drive_id /
+    /// drive_type refreshed alongside the token (rclone requires them).
+    /// The OAuthService is passed in by the caller (the UI owns it).
+    func reauthorize(_ drive: CloudDrive, oauth: OAuthService) async {
+        guard drive.provider.authKind == .oauth else { return }
+        guard !phase(for: drive.id).isBusy else { return }
+
+        do {
+            let token = try await oauth.authorize(provider: drive.provider, rclone: rclone)
+            var parameters: [String: String] = ["token": token]
+            if drive.provider == .oneDrive,
+               let accessToken = AccountIdentityResolver.parseAccessToken(from: token),
+               let oneDrive = await AccountIdentityResolver.oneDriveDefaultDrive(accessToken: accessToken) {
+                parameters["drive_id"] = oneDrive.id
+                parameters["drive_type"] = oneDrive.driveType
+            }
+            try await rclone.configUpdate(name: drive.remoteName, parameters: parameters)
+
+            // Best-effort label refresh (never blocks the remount).
+            if let label = await AccountIdentityResolver.resolve(
+                provider: drive.provider,
+                remoteName: drive.remoteName,
+                tokenJSON: token,
+                rclone: rclone
+            ), label != drive.accountLabel {
+                var updated = drive
+                updated.accountLabel = label
+                store.upsert(updated)
+            }
+            await mount(drive)
+        } catch {
+            setFailed(drive.id, "Re-authorization failed: \(error.localizedDescription)")
+        }
+    }
+
     // MARK: - Drive removal
 
     /// Unmounts (force fallback), deletes the rclone remote(s), removes the

@@ -62,6 +62,11 @@ struct WizardState {
     var createdCryptRemoteName: String?
     /// Best-effort account identity (email) after sign-in, user-editable.
     var accountLabel: String?
+    /// OneDrive's default drive, discovered right after sign-in. The
+    /// onedrive backend hard-errors without drive_id/drive_type, so this
+    /// is REQUIRED before the remote can be created (unlike the
+    /// best-effort accountLabel).
+    var oneDriveDrive: OneDriveDrive?
 
     var isReusingAccount: Bool { reusedRemoteName != nil }
 
@@ -102,6 +107,7 @@ struct WizardState {
         s3IsAWS = true
         reusedRemoteName = nil
         accountLabel = nil
+        oneDriveDrive = nil
         invalidateCreatedRemote()
         return true
     }
@@ -117,6 +123,7 @@ struct WizardState {
 
 enum WizardError: LocalizedError {
     case noToken
+    case oneDriveDiscovery
     case providerChanged(signedIn: ProviderKind, current: ProviderKind)
     case validation(String)
 
@@ -124,6 +131,8 @@ enum WizardError: LocalizedError {
         switch self {
         case .noToken:
             return "Sign in first - the OAuth token is missing."
+        case .oneDriveDiscovery:
+            return "Could not look up your OneDrive drive (the connection needs it). Check the network, then sign in again."
         case .providerChanged(let signedIn, let current):
             return "You signed in with \(signedIn.displayName), but the wizard now targets \(current.displayName). Start the \(current.displayName) sign-in again."
         case .validation(let message):
@@ -561,6 +570,18 @@ struct AddConnectionView: View {
                 state.accountLabel = nil
                 testState = .notRun
 
+                // OneDrive needs its drive discovered BEFORE the remote
+                // is created: rclone's onedrive backend refuses to mount
+                // without drive_id and drive_type. This is a hard error
+                // (the remote would be unusable), with sign-in retry.
+                if signingInProvider == .oneDrive {
+                    guard let accessToken = AccountIdentityResolver.parseAccessToken(from: token),
+                          let drive = await AccountIdentityResolver.oneDriveDefaultDrive(accessToken: accessToken) else {
+                        throw WizardError.oneDriveDiscovery
+                    }
+                    state.oneDriveDrive = drive
+                }
+
                 // Create the remote immediately so the account can be
                 // identified right after sign-in - the user must see
                 // which account the browser actually picked.
@@ -909,7 +930,16 @@ struct AddConnectionView: View {
 
         var parameters: [String: String] = [:]
         switch state.provider {
-        case .googleDrive, .oneDrive, .dropbox:
+        case .oneDrive:
+            guard let token = state.oauthToken else { throw WizardError.noToken }
+            parameters["token"] = token
+            // drive_id/drive_type are mandatory for onedrive (rclone
+            // NewFs errors without them); discovered right after sign-in.
+            if let drive = state.oneDriveDrive {
+                parameters["drive_id"] = drive.id
+                parameters["drive_type"] = drive.driveType
+            }
+        case .googleDrive, .dropbox:
             guard let token = state.oauthToken else { throw WizardError.noToken }
             parameters["token"] = token
         case .s3:

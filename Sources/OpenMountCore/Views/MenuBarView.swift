@@ -161,6 +161,7 @@ struct DriveRow: View {
 
     @EnvironmentObject var store: ConfigStore
     @EnvironmentObject var mounts: MountManager
+    @EnvironmentObject var oauth: OAuthService
     @State private var showLog = false
     @State private var confirmRemoval = false
 
@@ -218,6 +219,12 @@ struct DriveRow: View {
                 mounts.openInFinder(drive)
             }
             .disabled(runtime.phase != .mounted)
+            if drive.provider.authKind == .oauth, runtime.phase == .unmounted || runtime.phase.isFailure {
+                Button("Fix sign-in...") {
+                    Task { await mounts.reauthorize(drive, oauth: oauth) }
+                }
+                .help("Opens the provider's sign-in page again and stores the fresh token for this account, then remounts")
+            }
             if case .failed = runtime.phase {
                 Button("Show Error Log") { showLog = true }
             }

@@ -259,6 +259,45 @@ struct E2ERunner {
             check(false, "shared-remote section failed: \(error.localizedDescription)")
         }
 
+        // 10. Legacy-config regression (manual gate M7): a v0.1.0-shaped
+        // crypt drive (crypt enabled, NO stored cryptSectionName) mounts
+        // through the DERIVED remoteName + "_crypt" overlay, proving old
+        // configs still work after the multi-account changes.
+        do {
+            try await rclone.configCreate(name: "e2esrc3", type: "alias", parameters: ["remote": sourceDir.path])
+            let mountC = workRoot.appendingPathComponent("mnt-c", isDirectory: true)
+            try fm.createDirectory(at: mountC, withIntermediateDirectories: true)
+
+            let legacyOverlay = "e2esrc3_crypt"
+            let password = try await rclone.obscure("e2e-legacy-password")
+            try await rclone.configCreate(name: legacyOverlay, type: "crypt", parameters: [
+                "remote": "e2esrc3:", "filename_encryption": "standard",
+                "directory_name_encryption": "true", "password": password,
+            ], obscure: true)
+
+            var legacy = CloudDrive(name: "E2E Legacy", remoteName: "e2esrc3", provider: .s3, mountPath: mountC.path)
+            legacy.crypt = CryptSettings()
+            // No cryptSectionName: the v0.1.0 shape.
+            legacy.mountAtLogin = false
+            legacy.vfs.cacheMode = .writes
+            store.upsert(legacy)
+            check(legacy.cryptRemoteName == legacyOverlay, "legacy drive derives the v0.1.0 overlay name")
+
+            await mounts.mount(legacy)
+            let legacyDeadline = Date().addingTimeInterval(35)
+            while Date() < legacyDeadline && mounts.phase(for: legacy.id) != .mounted {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+            check(mounts.phase(for: legacy.id) == .mounted, "v0.1.0-style crypt drive mounts via the derived overlay")
+
+            try await mounts.deleteDrive(legacy)
+            let dumpAfterLegacy = (try? await rclone.configDump()) ?? [:]
+            check(dumpAfterLegacy[legacyOverlay] == nil, "legacy overlay deleted with its drive")
+            check(dumpAfterLegacy["e2esrc3"] == nil, "legacy base remote deleted (last user)")
+        } catch {
+            check(false, "legacy-config section failed: \(error.localizedDescription)")
+        }
+
         print(failures.isEmpty ? "E2E: ALL CHECKS PASSED" : "E2E: \(failures.count) CHECK(S) FAILED")
         return failures.isEmpty ? 0 : 1
     }

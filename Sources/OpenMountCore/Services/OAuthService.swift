@@ -88,6 +88,16 @@ final class OAuthService: ObservableObject {
 
 // MARK: - Account identity resolution
 
+/// The default OneDrive drive for a signed-in account. rclone's onedrive
+/// backend REQUIRES drive_id and drive_type at mount time (NewFs
+/// hard-errors without them), so discovering this is a mandatory step of
+/// the OneDrive sign-in flow - not a best-effort label.
+struct OneDriveDrive: Equatable {
+    let id: String
+    /// personal | business | documentLibrary (rclone config values).
+    let driveType: String
+}
+
 /// Resolves the signed-in account's display label, best effort:
 ///
 /// 1. rclone's own `config userinfo` on the freshly created remote
@@ -107,6 +117,7 @@ final class OAuthService: ObservableObject {
 enum AccountIdentityResolver {
     private static let googleAboutURL = URL(string: "https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)")!
     private static let dropboxAccountURL = URL(string: "https://api.dropboxapi.com/2/users/get_current_account")!
+    private static let oneDriveDriveURL = URL(string: "https://graph.microsoft.com/v1.0/me/drive")!
     private static let requestTimeout: TimeInterval = 8
 
     /// Ephemeral session: no on-disk cache, no persistent storage - the
@@ -193,6 +204,36 @@ enum AccountIdentityResolver {
             }
         }
         return nil
+    }
+
+    // MARK: OneDrive drive discovery (required for the remote to work)
+
+    /// Looks up the account's default drive so the remote can store
+    /// drive_id + drive_type (without them rclone's onedrive backend
+    /// refuses to mount). Returns nil on any failure; the caller treats
+    /// that as a hard sign-in error with a retry.
+    static func oneDriveDefaultDrive(accessToken: String) async -> OneDriveDrive? {
+        var request = URLRequest(url: oneDriveDriveURL)
+        request.timeoutInterval = requestTimeout
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        guard let (data, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            return nil
+        }
+        return parseOneDriveDrive(from: data)
+    }
+
+    /// `{"id":"b!...","driveType":"personal","name":"OneDrive",...}` from
+    /// GET /v1.0/me/drive. Both id and driveType are required - rclone
+    /// errors on either being empty.
+    static func parseOneDriveDrive(from data: Data) -> OneDriveDrive? {
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let id = object["id"] as? String, !id.isEmpty,
+              let driveType = object["driveType"] as? String, !driveType.isEmpty else {
+            return nil
+        }
+        return OneDriveDrive(id: id, driveType: driveType)
     }
 
     // MARK: Provider lookups (thin; failures are silent)

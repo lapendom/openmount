@@ -165,4 +165,36 @@ struct CommandBuilderTests {
         #expect(extendedArgvLine.contains(signatureExtended))
         #expect(!extendedArgvLine.contains(signatureBase))
     }
+
+    // MARK: re-authorization (config update argv contract)
+
+    @Test func configUpdateArgumentsBuildTokenUpdate() {
+        let args = RcloneService.configUpdateArguments(
+            name: "gdrive",
+            parameters: ["token": #"{"access_token":"x"}"#],
+            configPath: "/conf"
+        )
+        #expect(args == [
+            "--config", "/conf",
+            "config", "update", "gdrive",
+            "--non-interactive",
+            "token", #"{"access_token":"x"}"#,
+        ])
+    }
+
+    @Test func configUpdateArgumentsSortParametersDeterministically() {
+        let args = RcloneService.configUpdateArguments(
+            name: "od",
+            parameters: ["drive_type": "personal", "drive_id": "b!abc", "token": "t"],
+            configPath: "/conf"
+        )
+        #expect(args == [
+            "--config", "/conf",
+            "config", "update", "od",
+            "--non-interactive",
+            "drive_id", "b!abc",
+            "drive_type", "personal",
+            "token", "t",
+        ])
+    }
 }

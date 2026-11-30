@@ -220,6 +220,29 @@ final class RcloneService: ObservableObject {
         }
     }
 
+    /// Updates keys on an existing remote section non-interactively.
+    /// Passing a token stores exactly that token (verified rclone
+    /// semantics), which is how re-authorization refreshes a remote.
+    func configUpdate(name: String, parameters: [String: String]) async throws {
+        let outcome = try await runRclone(
+            Self.configUpdateArguments(name: name, parameters: parameters, configPath: configURL.path),
+            timeout: 60
+        )
+        guard outcome.succeeded else {
+            throw RcloneError.configWriteFailed(remote: name, output: outcome.stderr)
+        }
+    }
+
+    /// `rclone --config <conf> config update <name> --non-interactive
+    /// key value ...` (sorted for determinism, like configCreate).
+    nonisolated static func configUpdateArguments(name: String, parameters: [String: String], configPath: String) -> [String] {
+        var args = ["--config", configPath, "config", "update", name, "--non-interactive"]
+        for (key, value) in parameters.sorted(by: { $0.key < $1.key }) {
+            args += [key, value]
+        }
+        return args
+    }
+
     func configDump() async throws -> [String: [String: String]] {
         let outcome = try await runRclone(["--config", configURL.path, "config", "dump"], timeout: 30)
         guard outcome.succeeded, let data = outcome.stdout.data(using: .utf8),

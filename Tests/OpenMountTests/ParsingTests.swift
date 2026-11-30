@@ -220,4 +220,29 @@ struct ParsingTests {
         let jwt = "h.\(Data(payload.utf8).base64EncodedString()).s"
         #expect(AccountIdentityResolver.microsoftEmail(fromAccessToken: jwt) == nil)
     }
+
+    // MARK: OneDrive drive discovery (required, not best-effort)
+
+    @Test func parseOneDriveDriveFromMeDriveResponse() {
+        let data = Data(#"{"id":"b!abc123","driveType":"personal","name":"OneDrive","owner":{"user":{"displayName":"Me"}}}"#.utf8)
+        let drive = AccountIdentityResolver.parseOneDriveDrive(from: data)
+        #expect(drive?.id == "b!abc123")
+        #expect(drive?.driveType == "personal")
+    }
+
+    @Test func parseOneDriveDriveBusinessDrive() {
+        let data = Data(#"{"id":"d-xyz","driveType":"business"}"#.utf8)
+        let drive = AccountIdentityResolver.parseOneDriveDrive(from: data)
+        #expect(drive?.id == "d-xyz")
+        #expect(drive?.driveType == "business")
+    }
+
+    @Test func parseOneDriveDriveRejectsUnusableResponses() {
+        #expect(AccountIdentityResolver.parseOneDriveDrive(from: Data("garbage".utf8)) == nil)
+        #expect(AccountIdentityResolver.parseOneDriveDrive(from: Data(#"{}"#.utf8)) == nil)
+        // Missing driveType: rclone requires both drive_id and drive_type.
+        #expect(AccountIdentityResolver.parseOneDriveDrive(from: Data(#"{"id":"x"}"#.utf8)) == nil)
+        // Empty values are as bad as missing ones.
+        #expect(AccountIdentityResolver.parseOneDriveDrive(from: Data(#"{"id":"","driveType":"personal"}"#.utf8)) == nil)
+    }
 }

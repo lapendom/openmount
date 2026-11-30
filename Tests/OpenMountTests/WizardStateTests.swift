@@ -107,4 +107,17 @@ struct WizardStateTests {
         #expect(!state.acceptsToken(for: .googleDrive))
         #expect(state.acceptsToken(for: .dropbox))
     }
+
+    @Test func oneDriveDriveDiscoveryResetsWithTheProvider() {
+        // The discovered drive belongs to the OneDrive sign-in: switching
+        // providers must drop it together with the token.
+        var state = WizardState()
+        state.provider = .oneDrive
+        state.oneDriveDrive = OneDriveDrive(id: "b!abc", driveType: "personal")
+        #expect(state.oneDriveDrive?.id == "b!abc")
+
+        let changed = state.select(provider: .googleDrive)
+        #expect(changed)
+        #expect(state.oneDriveDrive == nil)
+    }
 }
