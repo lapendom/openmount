@@ -337,6 +337,69 @@ struct E2ERunner {
             check(false, "subfolder section failed: \(error.localizedDescription)")
         }
 
+        // 12. Re-auth contract + crypt-over-subpath: `rclone config
+        // update` stores exactly the passed keys while the section's
+        // other keys (type) survive; and a crypt overlay wrapping
+        // remote:subpath mounts only that folder's contents.
+        do {
+            let subDir = sourceDir.appendingPathComponent("sub", isDirectory: true)
+            // Update contract on a dedicated throwaway section.
+            try await rclone.configCreate(name: "e2esrc6", type: "alias", parameters: ["remote": sourceDir.path])
+            try await rclone.configUpdate(name: "e2esrc6", parameters: ["remote": subDir.path])
+            let dumpUpdated = (try? await rclone.configDump()) ?? [:]
+            check(dumpUpdated["e2esrc6"]?["remote"] == subDir.path, "config update stores the passed value")
+            check(dumpUpdated["e2esrc6"]?["type"] == "alias", "config update keeps the section's other keys")
+
+            // Crypt overlay over a subpath of a parent-pointing alias.
+            try await rclone.configCreate(name: "e2esrc5", type: "alias", parameters: ["remote": sourceDir.path])
+            let overlayName = "e2esrc5_crypt"
+            let password = try await rclone.obscure("e2e-sub-crypt")
+            try await rclone.configCreate(name: overlayName, type: "crypt", parameters: [
+                "remote": "e2esrc5:sub", "filename_encryption": "off",
+                "directory_name_encryption": "false", "password": password,
+            ], obscure: true)
+
+            let mountE = workRoot.appendingPathComponent("mnt-e", isDirectory: true)
+            try fm.createDirectory(at: mountE, withIntermediateDirectories: true)
+
+            // Seed a file THROUGH the overlay: crypt writes .bin-suffixed
+            // encrypted files and skips clear-named ones by design.
+            let cryptSeed = workRoot.appendingPathComponent("crypt-seed.txt")
+            try "crypt-seed-data".data(using: .utf8)!.write(to: cryptSeed)
+            let binary = dependencies.rcloneURL ?? URL(fileURLWithPath: "/usr/local/bin/rclone")
+            let copyOutcome = try await Shell.run(
+                binary,
+                ["--config", rclone.configURL.path, "copyto", cryptSeed.path, "\(overlayName):seeded.txt"],
+                timeout: 30
+            )
+            check(copyOutcome.succeeded, "seeding a file through the crypt overlay (copyto)")
+
+            var cryptSubDrive = CloudDrive(name: "E2E Crypt Sub", remoteName: "e2esrc5", provider: .s3, mountPath: mountE.path)
+            cryptSubDrive.crypt = CryptSettings(filenameEncryption: .off, directoryNameEncryption: false)
+            cryptSubDrive.remotePath = "sub"
+            cryptSubDrive.mountAtLogin = false
+            cryptSubDrive.vfs.cacheMode = .writes
+            store.upsert(cryptSubDrive)
+            check(cryptSubDrive.mountedRemote == "\(overlayName):", "crypt subfolder drive mounts the overlay (path inside it)")
+
+            await mounts.mount(cryptSubDrive)
+            let cryptSubDeadline = Date().addingTimeInterval(35)
+            while Date() < cryptSubDeadline && mounts.phase(for: cryptSubDrive.id) != .mounted {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+            check(mounts.phase(for: cryptSubDrive.id) == .mounted, "crypt overlay over a subpath mounts")
+            check(fm.fileExists(atPath: mountE.appendingPathComponent("seeded.txt").path), "the crypt overlay exposes the subfolder's file under its decrypted name")
+            let roundTrip = (try? String(contentsOf: mountE.appendingPathComponent("seeded.txt"), encoding: .utf8)) ?? nil
+            check(roundTrip == "crypt-seed-data", "crypt round trip through the mount reads the original content")
+            check(!fm.fileExists(atPath: mountE.appendingPathComponent("seed.txt").path), "the parent folder's files stay invisible through the crypt overlay")
+            check(!fm.fileExists(atPath: mountE.appendingPathComponent("only-in-sub.txt").path), "clear-named files in the crypt folder are skipped (rclone crypt semantics)")
+
+            try await mounts.deleteDrive(cryptSubDrive)
+            try? await rclone.configDelete(name: "e2esrc6")
+        } catch {
+            check(false, "re-auth contract section failed: \(error.localizedDescription)")
+        }
+
         print(failures.isEmpty ? "E2E: ALL CHECKS PASSED" : "E2E: \(failures.count) CHECK(S) FAILED")
         return failures.isEmpty ? 0 : 1
     }

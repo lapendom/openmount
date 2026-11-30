@@ -73,8 +73,9 @@ Think Mountain Duck or CloudMounter, but open source, native, and kext-less.
   extensions, without lowering SIP, and without root. FUSE-T and macFUSE
   are supported as an opt-in backend.
 - Smart streaming: `--vfs-cache-mode` presets (`minimal` / `writes` /
-  `full`) with cache size cap (default 5 GB) and max age (default 24 h)
-  so the SSD never fills up.
+  `full`) with a cache size cap per drive (default 5 GB) and max age
+  (default 24 h), each drive in its own cache folder (excluded from
+  Time Machine) so the SSD never fills up.
 - Finder-friendly: `--noappledouble` (on by rclone default, ignores
   `.DS_Store` and `._` files), optional `--noapplexattr` to skip
   `com.apple.*` extended attributes.
@@ -211,8 +212,10 @@ metadata used by `make app` lives in `Packaging/Info.plist`.
   once per drive) and installing the FUSE-T package (`installer`).
   Both run through the standard macOS authorization dialog; the exact
   shell command is embedded in the request.
-- Like the rclone CLI itself, passwords passed during remote creation
-  appear briefly in process listings (`ps`) of your own user session.
+- Like the rclone CLI itself, passwords and OAuth tokens passed to
+  `rclone config create` (wizard) and `rclone config update` (Fix
+  sign-in) appear briefly in process listings (`ps`) of your own user
+  session.
   If that matters for your threat model, create the remote manually with
   `rclone config` and point OpenMount at the custom rclone path in
   Settings. Mount-time credentials (the per-mount RC API auth) are never
@@ -249,8 +252,9 @@ even while offline.
 
 **Does the whole cloud drive get downloaded to my Mac?**
 No. Files stream in chunks (`--vfs-read-chunk-size`), with a read-ahead
-window in full mode, and the cache is capped (default 5 GB total, 24 h
-max age). Clear it any time in Settings > Cache.
+window in full mode, and the cache is capped (default 5 GB and 24 h max
+age per drive, in a per-drive folder under Application Support that is
+excluded from Time Machine). Clear it any time in Settings > Cache.
 
 **Can I use an existing rclone config?**
 OpenMount keeps its own `rclone.conf` in its Application Support folder
@@ -269,7 +273,9 @@ its own VFS cache directory, and when both are encrypted, each drive
 gets its own crypt overlay automatically. Removing one drive never
 removes the shared sign-in until the last drive using it is removed.
 If you ever downgrade to OpenMount v0.1.0, remove second encrypted
-drives on a reused account first (cloud data is untouched).
+drives on a reused account first, and note that v0.1.0 ignores the
+remote folder field (such drives mount the account root; cloud data is
+untouched).
 
 **macOS 12 or older?**
 OpenMount requires macOS 13. Current rclone releases require macOS 12+.

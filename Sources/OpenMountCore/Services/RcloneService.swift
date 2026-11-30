@@ -402,11 +402,14 @@ final class RcloneService: ObservableObject {
             // section would otherwise share rclone's VFS cache; a private
             // directory also keeps everything under the app's own
             // Application Support. Survives unmount (remount speed) and
-            // dies with the drive.
-            let cacheDir = configURL.deletingLastPathComponent()
-                .appendingPathComponent("cache/\(drive.id.uuidString)", isDirectory: true)
+            // dies with the drive. Excluded from Time Machine backups:
+            // it is derived data (and plaintext for crypt drives).
+            let cacheDir = ConfigStore.driveCacheDirectory(root: configURL.deletingLastPathComponent(), driveID: drive.id)
             try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
             try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cacheDir.path)
+            // Derived data (and plaintext for crypt drives): keep Time
+            // Machine out of the cache.
+            try? (cacheDir as NSURL).setResourceValues([.isExcludedFromBackupKey: true])
             let args = Self.mountArguments(drive: drive, backend: backend, configPath: configURL.path, logFile: logFile.path, cacheDir: cacheDir.path)
             let environment = ["RCLONE_RC_USER": rc.user, "RCLONE_RC_PASS": rc.password]
             Log.mount.info("Spawning rclone \(backend.rawValue) mount for \(drive.name, privacy: .public)")

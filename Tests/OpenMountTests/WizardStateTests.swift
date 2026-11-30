@@ -120,4 +120,18 @@ struct WizardStateTests {
         #expect(changed)
         #expect(state.oneDriveDrive == nil)
     }
+
+    @Test func remoteCreationRequiresTheOneDriveDrive() {
+        // A OneDrive remote without the discovered drive can never mount
+        // (rclone NewFs hard-errors), so the wizard must refuse to
+        // create one; every other provider is fine without it.
+        var state = WizardState()
+        state.provider = .googleDrive
+        #expect(state.canCreateRemote)
+
+        state.provider = .oneDrive
+        #expect(!state.canCreateRemote)
+        state.oneDriveDrive = OneDriveDrive(id: "b!abc", driveType: "business")
+        #expect(state.canCreateRemote)
+    }
 }

@@ -121,6 +121,14 @@ struct WizardState {
     func acceptsToken(for provider: ProviderKind) -> Bool {
         self.provider == provider
     }
+
+    /// Whether the state is sufficient to create the provider's remote:
+    /// OneDrive requires the discovered drive (rclone refuses to mount
+    /// without drive_id/drive_type); every other provider just needs its
+    /// auth material, which ensureRemoteCreated checks separately.
+    var canCreateRemote: Bool {
+        provider != .oneDrive || oneDriveDrive != nil
+    }
 }
 
 enum WizardError: LocalizedError {
@@ -570,15 +578,19 @@ struct AddConnectionView: View {
                 state.oauthToken = token
                 state.reusedRemoteName = nil
                 state.accountLabel = nil
+                state.oneDriveDrive = nil
                 testState = .notRun
 
                 // OneDrive needs its drive discovered BEFORE the remote
                 // is created: rclone's onedrive backend refuses to mount
                 // without drive_id and drive_type. This is a hard error
-                // (the remote would be unusable), with sign-in retry.
+                // (the remote would be unusable), with sign-in retry -
+                // the token is discarded so the account step cannot
+                // continue with a remote that can never mount.
                 if signingInProvider == .oneDrive {
                     guard let accessToken = AccountIdentityResolver.parseAccessToken(from: token),
                           let drive = await AccountIdentityResolver.oneDriveDefaultDrive(accessToken: accessToken) else {
+                        state.oauthToken = nil
                         throw WizardError.oneDriveDiscovery
                     }
                     state.oneDriveDrive = drive
@@ -857,7 +869,9 @@ struct AddConnectionView: View {
         defer { working = false }
         do {
             let remoteName = try await ensureRemoteCreated()
-            try await rclone.testConnection(remote: remoteName + ":")
+            // Test through the subfolder the drive will actually mount,
+            // so a mistyped folder fails here instead of at mount time.
+            try await rclone.testConnection(remote: remoteName + ":" + (sanitizedWizardRemotePath ?? ""))
             testState = .passed
         } catch {
             testState = .failed(cleanError(error))
@@ -955,13 +969,13 @@ struct AddConnectionView: View {
         switch state.provider {
         case .oneDrive:
             guard let token = state.oauthToken else { throw WizardError.noToken }
-            parameters["token"] = token
             // drive_id/drive_type are mandatory for onedrive (rclone
-            // NewFs errors without them); discovered right after sign-in.
-            if let drive = state.oneDriveDrive {
-                parameters["drive_id"] = drive.id
-                parameters["drive_type"] = drive.driveType
-            }
+            // NewFs errors without them): a remote without them can
+            // never mount, so refuse to create one.
+            guard let drive = state.oneDriveDrive else { throw WizardError.oneDriveDiscovery }
+            parameters["token"] = token
+            parameters["drive_id"] = drive.id
+            parameters["drive_type"] = drive.driveType
         case .googleDrive, .dropbox:
             guard let token = state.oauthToken else { throw WizardError.noToken }
             parameters["token"] = token

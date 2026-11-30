@@ -76,9 +76,13 @@ never show tokens, passwords, or account emails.
    page, mount fails, right-click the drive, "Fix sign-in...", sign in
    again. Expected: the drive remounts and works.
 3. OneDrive: add a OneDrive drive and sign in.
-   Expected: sign-in resolves the drive (a spinner briefly, then
-   success); the drive mounts and lists files. This was broken in
-   v0.1.0 (missing drive_id).
+   Expected: after the browser closes, the drive discovery runs (a few
+   seconds) and the wizard shows the account; the drive mounts and
+   lists files. This was broken in v0.1.0 (missing drive_id). If the
+   discovery cannot reach Microsoft, the sign-in shows an error and
+   must be retried - a OneDrive remote without the drive cannot work,
+   so this provider cannot complete fully offline (M6's label fallback
+   applies to the other OAuth providers).
 
 ## Recording results
 

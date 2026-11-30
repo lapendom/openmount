@@ -3,6 +3,7 @@ import Foundation
 enum OAuthError: LocalizedError {
     case tokenNotParsed(output: String)
     case cancelled
+    case busy
 
     var errorDescription: String? {
         switch self {
@@ -11,6 +12,8 @@ enum OAuthError: LocalizedError {
             return "Sign-in did not produce a token.\(tail.isEmpty ? "" : "\n" + tail)"
         case .cancelled:
             return "Sign-in was cancelled."
+        case .busy:
+            return "A sign-in is already in progress. Finish or cancel it first."
         }
     }
 
@@ -47,9 +50,13 @@ final class OAuthService: ObservableObject {
     private var current: LiveProcess?
 
     /// Blocking call: returns the raw token JSON (to be stored via
-    /// `rclone config create <name> <type> token=<json>`).
+    /// `rclone config create <name> <type> token=<json>`). Only one
+    /// browser flow may run at a time: the wizard and the drive
+    /// repair flow share this service, and overlapping runs would
+    /// cancel each other's process.
     func authorize(provider: ProviderKind, rclone: RcloneService) async throws -> String {
         let binary = try rclone.requireBinary()
+        guard current == nil else { throw OAuthError.busy }
         phase = .waitingForBrowser
         defer { if phase == .waitingForBrowser { phase = .idle } }
 

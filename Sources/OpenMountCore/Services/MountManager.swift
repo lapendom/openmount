@@ -301,17 +301,28 @@ final class MountManager: ObservableObject {
             try await rclone.configUpdate(name: drive.remoteName, parameters: parameters)
 
             // Best-effort label refresh (never blocks the remount).
+            // Every drive sharing this account remote gets the fresh
+            // label, not just the one that triggered the repair.
             if let label = await AccountIdentityResolver.resolve(
                 provider: drive.provider,
                 remoteName: drive.remoteName,
                 tokenJSON: token,
                 rclone: rclone
-            ), label != drive.accountLabel {
+            ) {
+                for var sibling in store.drives where sibling.remoteName == drive.remoteName && sibling.accountLabel != label {
+                    sibling.accountLabel = label
+                    store.upsert(sibling)
+                }
+                // Remount with the updated drive model.
                 var updated = drive
                 updated.accountLabel = label
-                store.upsert(updated)
+                await mount(updated)
+                return
             }
             await mount(drive)
+        } catch OAuthError.cancelled {
+            // The user aborted the browser flow: the drive was never
+            // broken by us, put it back exactly where it was.
         } catch {
             setFailed(drive.id, "Re-authorization failed: \(error.localizedDescription)")
         }
@@ -354,8 +365,7 @@ final class MountManager: ObservableObject {
             try? await rclone.configDelete(name: cryptRemote)
         }
         // The drive's private VFS cache directory dies with the drive.
-        let cacheDir = rclone.configURL.deletingLastPathComponent()
-            .appendingPathComponent("cache/\(drive.id.uuidString)")
+        let cacheDir = ConfigStore.driveCacheDirectory(root: rclone.configURL.deletingLastPathComponent(), driveID: drive.id)
         if FileManager.default.fileExists(atPath: cacheDir.path) {
             try? FileManager.default.removeItem(atPath: cacheDir.path)
         }

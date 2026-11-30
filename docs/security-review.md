@@ -125,3 +125,25 @@ Two scope additions auditors should know about:
   be shared by several drives; it is deleted only when the last drive
   using it is removed. Each encrypted drive owns its own crypt overlay
   section, allocated uniquely at save time.
+
+## Addendum 2, 2026-11-30: drive refinements
+
+The follow-up batch (PRs #4 and #5) adds three auditable surface
+changes, reviewed by a second read-only gate pass (verdict BLOCK with
+one S1 and one S2, both remediated before merge):
+
+- OneDrive drive discovery. Sign-in now calls Microsoft Graph
+  `GET /v1.0/me/drive` with the fresh access token (Authorization
+  header, ephemeral URLSession, compile-time URL, never logged) to
+  store `drive_id`/`drive_type`; without them rclone's onedrive backend
+  refuses to mount. A failed discovery is a hard wizard error and the
+  token is discarded - a remote that can never mount is never created.
+- Re-authorization. "Fix sign-in" passes the fresh OAuth token to
+  `rclone config update` on the command line - the same argv exposure
+  as `config create`, documented in the README security notes; only
+  one browser flow may run at a time (the service refuses overlaps).
+- Cache relocation. Every mount gets `--cache-dir` under the app's
+  Application Support (`cache/<drive-id>`, mode 700, excluded from
+  Time Machine backups since it holds derived data and plaintext for
+  crypt drives). Settings > Cache clears the per-drive folders and
+  removes the abandoned `~/Library/Caches/rclone/{vfs,vfsMeta}` once.

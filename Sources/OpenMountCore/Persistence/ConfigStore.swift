@@ -77,9 +77,11 @@ final class ConfigStore: ObservableObject {
             let data = try Data(contentsOf: fileURL)
             let decoded = try JSONDecoder().decode(Persisted.self, from: data)
             if decoded.version > Persisted.currentVersion {
-                // Config written by a newer OpenMount: load what we can,
-                // warn, and never write it back destructively.
-                Log.config.error("config.json was written by a newer OpenMount (version \(decoded.version)); unknown fields are ignored and this version may drop them on save.")
+                // Config written by a newer OpenMount: warn - unknown
+                // fields are ignored on load and would be dropped by
+                // the next save. Downgrade before saving again if the
+                // newer data matters.
+                Log.config.error("config.json was written by a newer OpenMount (version \(decoded.version)); unknown fields are ignored and would be dropped on save.")
             }
             drives = decoded.drives
             settings = decoded.settings
@@ -126,6 +128,19 @@ final class ConfigStore: ObservableObject {
 
     func drive(id: UUID) -> CloudDrive? {
         drives.first { $0.id == id }
+    }
+
+    // MARK: - Cache directories
+
+    /// Per-drive VFS cache directory under the store's Application
+    /// Support root. The single source of truth shared by the mount
+    /// spawn, drive deletion, and the Settings cache tab.
+    static func driveCacheDirectory(root: URL, driveID: UUID) -> URL {
+        root.appendingPathComponent("cache/\(driveID.uuidString)", isDirectory: true)
+    }
+
+    func driveCacheDirectory(driveID: UUID) -> URL {
+        Self.driveCacheDirectory(root: directory, driveID: driveID)
     }
 
     // MARK: - Uniqueness

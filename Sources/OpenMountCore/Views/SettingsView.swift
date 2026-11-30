@@ -272,13 +272,19 @@ struct CacheSettingsTab: View {
             } header: {
                 Text("Cache files")
             } footer: {
-                Text("rclone keeps VFS cache data at \(cacheDirectory.path). Caps per drive are set in each drive's options (default: 5 GB, 24 h).")
+                Text("Each drive keeps its VFS cache in a private folder under \(cacheDirectory.path) (excluded from Time Machine). Caps per drive are set in each drive's options (default: 5 GB, 24 h).")
             }
         }
         .formStyle(.grouped)
     }
 
     private var cacheDirectory: URL {
+        store.directory.appendingPathComponent("cache", isDirectory: true)
+    }
+
+    /// rclone's pre-0.2.0 default location; cleared once so nothing is
+    /// orphaned after the per-drive cache relocation.
+    private var legacyCacheDirectory: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Caches/rclone", isDirectory: true)
     }
@@ -288,8 +294,10 @@ struct CacheSettingsTab: View {
         defer { clearing = false }
         let fm = FileManager.default
         var removed = true
-        for sub in ["vfs", "vfsMeta"] {
-            let url = cacheDirectory.appendingPathComponent(sub, isDirectory: true)
+
+        // Per-drive cache directories (vfs + vfsMeta live inside each).
+        for drive in store.drives {
+            let url = store.driveCacheDirectory(driveID: drive.id)
             do {
                 if fm.fileExists(atPath: url.path) {
                     try fm.removeItem(at: url)
@@ -297,6 +305,19 @@ struct CacheSettingsTab: View {
             } catch {
                 removed = false
                 message = "Some cache files could not be removed: \(error.localizedDescription)"
+            }
+        }
+
+        // One-time cleanup of the abandoned default location.
+        for sub in ["vfs", "vfsMeta"] {
+            let url = legacyCacheDirectory.appendingPathComponent(sub, isDirectory: true)
+            do {
+                if fm.fileExists(atPath: url.path) {
+                    try fm.removeItem(at: url)
+                }
+            } catch {
+                removed = false
+                message = "Some legacy cache files could not be removed: \(error.localizedDescription)"
             }
         }
         if removed {
