@@ -121,4 +121,152 @@ final class ConfigStoreTests {
         store.remove(driveID: drive.id)
         #expect(store.drives.isEmpty)
     }
+
+    // MARK: Multi-account fields (backward compatibility)
+
+    @Test func legacyDrivesDecodeWithoutAccountFields() throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        // A v0.1.0 config: crypt enabled, no accountLabel, no cryptSectionName.
+        let json = """
+        {
+          "version": 1,
+          "drives": [
+            {
+              "id": "11111111-2222-3333-4444-555555555555",
+              "name": "Google Drive",
+              "remoteName": "gdrive",
+              "provider": "googleDrive",
+              "mountPath": "/Volumes/Google Drive",
+              "crypt": {
+                "filenameEncryption": "standard",
+                "directoryNameEncryption": true,
+                "usesFilenameSalt": false
+              }
+            }
+          ],
+          "settings": {}
+        }
+        """
+        let fileURL = directory.appendingPathComponent("config.json")
+        try Data(json.utf8).write(to: fileURL)
+
+        let store = ConfigStore(directory: directory)
+        store.load()
+        let drive = store.drives.first
+        #expect(drive?.accountLabel == nil)
+        #expect(drive?.cryptSectionName == nil)
+        #expect(drive?.cryptRemoteName == "gdrive_crypt")
+        #expect(drive?.mountedRemote == "gdrive_crypt:")
+    }
+
+    @Test func accountLabelAndCryptSectionNameRoundTrip() throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        var drive = CloudDrive(
+            name: "Google Drive 2",
+            remoteName: "gdrive",
+            provider: .googleDrive,
+            mountPath: "/Volumes/Google Drive 2"
+        )
+        drive.accountLabel = "work@example.com"
+        drive.cryptSectionName = "gdrive_crypt-2"
+        drive.crypt = CryptSettings()
+
+        let writer = ConfigStore(directory: directory)
+        writer.upsert(drive)
+
+        let reader = ConfigStore(directory: directory)
+        reader.load()
+        #expect(reader.drives == [drive])
+        #expect(reader.drives.first?.accountLabel == "work@example.com")
+        #expect(reader.drives.first?.cryptRemoteName == "gdrive_crypt-2")
+        #expect(reader.drives.first?.mountedRemote == "gdrive_crypt-2:")
+    }
+
+    @Test func drivesWithoutAccountFieldsEncodeWithoutThem() throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let drive = CloudDrive(name: "X", remoteName: "x", provider: .s3, mountPath: "/Volumes/X")
+        let writer = ConfigStore(directory: directory)
+        writer.upsert(drive)
+
+        let text = try String(contentsOf: directory.appendingPathComponent("config.json"), encoding: .utf8)
+        #expect(!text.contains("accountLabel"))
+        #expect(!text.contains("cryptSectionName"))
+    }
+
+    // MARK: Shared-remote queries and name allocation
+
+    @Test func uniqueCryptRemoteNameKeepsLegacyNameWhenFree() {
+        let store = ConfigStore(directory: makeTempDirectory())
+        #expect(store.uniqueCryptRemoteName(remoteName: "gdrive") == "gdrive_crypt")
+    }
+
+    @Test func uniqueCryptRemoteNameSkipsTakenOverlays() {
+        let store = ConfigStore(directory: makeTempDirectory())
+
+        var legacy = CloudDrive(name: "Google Drive", remoteName: "gdrive", provider: .googleDrive, mountPath: "/Volumes/Google Drive")
+        legacy.crypt = CryptSettings()
+        store.upsert(legacy)
+
+        var shared = CloudDrive(name: "Google Drive 2", remoteName: "gdrive", provider: .googleDrive, mountPath: "/Volumes/Google Drive 2")
+        shared.crypt = CryptSettings()
+        shared.cryptSectionName = "gdrive_crypt-2"
+        store.upsert(shared)
+
+        #expect(store.uniqueCryptRemoteName(remoteName: "gdrive") == "gdrive_crypt-3")
+    }
+
+    @Test func uniqueRemoteNameSkipsCryptOverlays() {
+        let store = ConfigStore(directory: makeTempDirectory())
+
+        var backup = CloudDrive(name: "Backup", remoteName: "backup", provider: .sftp, mountPath: "/Volumes/Backup")
+        backup.crypt = CryptSettings()
+        store.upsert(backup)
+
+        // "backup" (base name) and "backup_crypt" (overlay) are both taken.
+        #expect(store.uniqueRemoteName(base: "Backup_crypt") == "backup_crypt-2")
+    }
+
+    @Test func drivesSharingRemoteExcludesTheAskingDrive() {
+        let store = ConfigStore(directory: makeTempDirectory())
+
+        let a = CloudDrive(name: "Google Drive", remoteName: "gdrive", provider: .googleDrive, mountPath: "/Volumes/Google Drive")
+        let b = CloudDrive(name: "Google Drive 2", remoteName: "gdrive", provider: .googleDrive, mountPath: "/Volumes/Google Drive 2")
+        store.upsert(a)
+        store.upsert(b)
+
+        #expect(store.drivesSharingRemote("gdrive", excluding: a.id).map(\.id) == [b.id])
+
+        store.remove(driveID: b.id)
+        #expect(store.drivesSharingRemote("gdrive", excluding: a.id).isEmpty)
+    }
+
+    @Test func existingAccountsGroupsByRemoteAndPrefersALabel() {
+        let store = ConfigStore(directory: makeTempDirectory())
+
+        let a = CloudDrive(name: "Google Drive", remoteName: "gdrive", provider: .googleDrive, mountPath: "/Volumes/Google Drive")
+        var b = CloudDrive(name: "Google Drive 2", remoteName: "gdrive", provider: .googleDrive, mountPath: "/Volumes/Google Drive 2")
+        b.accountLabel = "work@example.com"
+        var c = CloudDrive(name: "Personal", remoteName: "gdrive-personal", provider: .googleDrive, mountPath: "/Volumes/Personal")
+        c.accountLabel = "me@example.com"
+        let s3 = CloudDrive(name: "S3", remoteName: "s3x", provider: .s3, mountPath: "/Volumes/S3")
+        store.upsert(a)
+        store.upsert(b)
+        store.upsert(c)
+        store.upsert(s3)
+
+        let accounts = store.existingAccounts(for: .googleDrive)
+        #expect(accounts.count == 2)
+        #expect(accounts[0].remoteName == "gdrive")
+        #expect(accounts[0].label == "work@example.com")
+        #expect(accounts[0].driveCount == 2)
+        #expect(accounts[1].remoteName == "gdrive-personal")
+        #expect(accounts[1].label == "me@example.com")
+        #expect(accounts[1].driveCount == 1)
+    }
 }

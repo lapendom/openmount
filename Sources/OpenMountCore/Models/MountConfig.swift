@@ -160,7 +160,8 @@ struct CloudDrive: Codable, Identifiable, Equatable {
     var id: UUID = UUID()
     /// Volume name shown in Finder (and default /Volumes directory name).
     var name: String
-    /// rclone config section name for the base remote.
+    /// rclone config section name for the base remote. Several drives may
+    /// share one section when they mount the same account.
     var remoteName: String
     var provider: ProviderKind
     /// Absolute mount point path, e.g. /Volumes/Google Drive.
@@ -174,6 +175,15 @@ struct CloudDrive: Codable, Identifiable, Equatable {
     var crypt: CryptSettings? = nil
     /// Additional raw rclone arguments (advanced). Whitespace separated.
     var extraArguments: String = ""
+    /// Account identity shown in the UI (email or user-typed label for
+    /// multi-account setups). Display metadata only - never a credential.
+    var accountLabel: String? = nil
+    /// rclone config section name of the crypt overlay. Drives created
+    /// since multi-account support store an explicitly allocated name so
+    /// two encrypted drives can share one account remote; nil means the
+    /// legacy derived name (remoteName + "_crypt"), matching v0.1.0
+    /// configs byte for byte.
+    var cryptSectionName: String? = nil
 
     init(name: String, remoteName: String, provider: ProviderKind, mountPath: String) {
         self.name = name
@@ -184,6 +194,7 @@ struct CloudDrive: Codable, Identifiable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, remoteName, provider, mountPath, backend, readOnly, mountAtLogin, vfs, crypt, extraArguments
+        case accountLabel, cryptSectionName
     }
 
     init(from decoder: Decoder) throws {
@@ -199,6 +210,8 @@ struct CloudDrive: Codable, Identifiable, Equatable {
         vfs = try c.decodeIfPresent(VFSSettings.self, forKey: .vfs) ?? VFSSettings()
         crypt = try c.decodeIfPresent(CryptSettings.self, forKey: .crypt)
         extraArguments = try c.decodeIfPresent(String.self, forKey: .extraArguments) ?? ""
+        accountLabel = try c.decodeIfPresent(String.self, forKey: .accountLabel)
+        cryptSectionName = try c.decodeIfPresent(String.self, forKey: .cryptSectionName)
     }
 
     /// The rclone remote (with trailing colon) that should be mounted:
@@ -208,6 +221,7 @@ struct CloudDrive: Codable, Identifiable, Equatable {
     }
 
     var cryptRemoteName: String? {
-        crypt != nil ? remoteName + "_crypt" : nil
+        guard crypt != nil else { return nil }
+        return cryptSectionName ?? (remoteName + "_crypt")
     }
 }

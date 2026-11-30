@@ -25,6 +25,19 @@ struct AppSettings: Codable, Equatable {
     }
 }
 
+/// One already-configured account (rclone config section) a new drive can
+/// reuse without a second sign-in. Grouped from the saved drives of one
+/// provider: one remote section per account, possibly referenced by
+/// several drives.
+struct ExistingAccount: Identifiable, Equatable {
+    let remoteName: String
+    let label: String?
+    let driveCount: Int
+
+    var id: String { remoteName }
+    var title: String { label ?? "Saved account" }
+}
+
 /// Application Support persistence: the drive list plus app settings as one
 /// JSON file (atomic writes, mode 600). rclone secrets live separately in
 /// rclone.conf - this file never contains credentials.
@@ -112,11 +125,14 @@ final class ConfigStore: ObservableObject {
     // MARK: - Uniqueness
 
     /// Remote name unique among current drives (gdrive, gdrive-2, ...).
+    /// The taken set includes crypt overlay section names as well, so a
+    /// new base remote can never collide with an existing overlay
+    /// ("backup" vs "backup_crypt").
     func uniqueRemoteName(base: String) -> String {
         let slug = RemoteNameSanitizer.sanitize(base)
         var candidate = slug
         var counter = 2
-        let taken = Set(drives.map(\.remoteName))
+        let taken = takenRemoteNames()
         while taken.contains(candidate) {
             candidate = "\(slug)-\(counter)"
             counter += 1
@@ -132,6 +148,64 @@ final class ConfigStore: ObservableObject {
         let taken = Set(drives.map(\.name))
         while taken.contains(candidate) {
             candidate = "\(clean) \(counter)"
+            counter += 1
+        }
+        return candidate
+    }
+
+    // MARK: - Accounts (remotes shared by several drives)
+
+    /// Other drives that mount the same account remote. Empty means the
+    /// asking drive is the remote's last user and it may be deleted from
+    /// rclone.conf when that drive is removed.
+    func drivesSharingRemote(_ remoteName: String, excluding driveID: UUID) -> [CloudDrive] {
+        drives.filter { $0.remoteName == remoteName && $0.id != driveID }
+    }
+
+    /// Accounts already configured for a provider, in first-use order,
+    /// grouped by remote section. The label is the group's first
+    /// non-empty account label.
+    func existingAccounts(for provider: ProviderKind) -> [ExistingAccount] {
+        var order: [String] = []
+        var counts: [String: Int] = [:]
+        var labels: [String: String] = [:]
+        for drive in drives where drive.provider == provider {
+            if counts[drive.remoteName] == nil { order.append(drive.remoteName) }
+            counts[drive.remoteName, default: 0] += 1
+            if labels[drive.remoteName] == nil,
+               let label = drive.accountLabel?.trimmingCharacters(in: .whitespaces),
+               !label.isEmpty {
+                labels[drive.remoteName] = label
+            }
+        }
+        return order.map { remote in
+            ExistingAccount(remoteName: remote, label: labels[remote], driveCount: counts[remote] ?? 0)
+        }
+    }
+
+    /// All rclone section names currently in use: every drive's base
+    /// remote plus every drive's crypt overlay.
+    private func takenRemoteNames() -> Set<String> {
+        var taken = Set(drives.map(\.remoteName))
+        for drive in drives {
+            if let overlay = drive.cryptRemoteName {
+                taken.insert(overlay)
+            }
+        }
+        return taken
+    }
+
+    /// Crypt overlay section name for a new encrypted drive on the given
+    /// base remote: the legacy derived name when free, then -2, -3, ...
+    /// Storing an allocated name keeps two encrypted drives on one shared
+    /// account remote from overwriting each other's overlay.
+    func uniqueCryptRemoteName(remoteName: String) -> String {
+        let base = remoteName + "_crypt"
+        var candidate = base
+        var counter = 2
+        let taken = takenRemoteNames()
+        while taken.contains(candidate) {
+            candidate = "\(base)-\(counter)"
             counter += 1
         }
         return candidate
