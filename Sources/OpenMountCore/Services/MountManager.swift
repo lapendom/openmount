@@ -138,7 +138,9 @@ final class MountManager: ObservableObject {
                 $0.isExternal = false
             }
 
-            try await rclone.waitForMount(path: drive.mountPath, process: spawn.process, timeout: 30)
+            // rclone restores pending VFS writes before exposing the NFS
+            // mount. Large queues can take more than 30 seconds to load.
+            try await rclone.waitForMount(path: drive.mountPath, process: spawn.process, timeout: 180)
 
             updateRuntime(id) {
                 $0.phase = .mounted
@@ -392,6 +394,31 @@ final class MountManager: ObservableObject {
     func openInFinder(_ drive: CloudDrive) {
         let url = URL(fileURLWithPath: drive.mountPath)
         NSWorkspace.shared.open(url)
+    }
+
+    func canRefreshFolders(_ drive: CloudDrive) -> Bool {
+        let runtime = runtime(for: drive.id)
+        return runtime.phase == .mounted && runtime.rcPort != nil && rcCredentials[drive.id] != nil
+    }
+
+    func refreshFolder(_ folder: URL, on drive: CloudDrive) async throws {
+        let runtime = runtime(for: drive.id)
+        guard runtime.phase == .mounted,
+              let credentials = rcCredentials[drive.id],
+              let client = RcloneRCClient(port: runtime.rcPort, credentials: credentials) else {
+            throw RcloneError.unexpectedMountState("Eject and remount this drive in OpenMount to refresh folders.")
+        }
+        guard let path = Self.relativeFolderPath(folder, mountPath: drive.mountPath) else {
+            throw RcloneError.unexpectedMountState("Choose a folder inside \(drive.name).")
+        }
+        try await client.refreshDirectory(path)
+    }
+
+    nonisolated static func relativeFolderPath(_ folder: URL, mountPath: String) -> String? {
+        let root = URL(fileURLWithPath: RcloneService.normalizeMountPath(mountPath)).pathComponents
+        let target = URL(fileURLWithPath: RcloneService.normalizeMountPath(folder.path)).pathComponents
+        guard target.starts(with: root) else { return nil }
+        return target.dropFirst(root.count).joined(separator: "/")
     }
 
     // MARK: - Launch reconciliation

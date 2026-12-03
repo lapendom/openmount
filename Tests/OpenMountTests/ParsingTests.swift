@@ -81,6 +81,22 @@ struct ParsingTests {
         #expect(RcloneService.normalizeMountPath("/Volumes/Drive") == "/Volumes/Drive")
     }
 
+    @Test func folderRefreshPathsAreRelativeToTheDrive() {
+        let root = "/Volumes/My Drive"
+        #expect(MountManager.relativeFolderPath(URL(fileURLWithPath: root), mountPath: root) == "")
+        #expect(MountManager.relativeFolderPath(URL(fileURLWithPath: "\(root)/实验 data/output"), mountPath: root) == "实验 data/output")
+        #expect(MountManager.relativeFolderPath(URL(fileURLWithPath: "\(root) 2/output"), mountPath: root) == nil)
+        #expect(MountManager.relativeFolderPath(URL(fileURLWithPath: "\(root)/../outside"), mountPath: root) == nil)
+    }
+
+    @Test func folderRefreshReportsDirectorySpecificFailures() throws {
+        let decoder = JSONDecoder()
+        let response = try decoder.decode(VFSRefreshReply.self, from: Data(#"{"result":{"":"OK","missing":"directory not found"}}"#.utf8))
+        try response.checkDirectory("")
+        #expect(throws: RcloneError.self) { try response.checkDirectory("missing") }
+        #expect(throws: RcloneError.self) { try response.checkDirectory("unreported") }
+    }
+
     // MARK: sanitizers
 
     @Test func volumeNameSanitizer() {

@@ -171,16 +171,16 @@ struct AddConnectionView: View {
     @EnvironmentObject var dependencies: DependencyManager
     @Environment(\.dismiss) private var dismiss
 
-    @State private var state = WizardState()
-    @State private var oauthRunning = false
-    @State private var testState = TestState.notRun
-    @State private var errorMessage: String?
-    @State private var saved = false
-    @State private var working = false
+    @ViewState private var state = WizardState()
+    @ViewState private var oauthRunning = false
+    @ViewState private var testState = TestState.notRun
+    @ViewState private var errorMessage: String?
+    @ViewState private var saved = false
+    @ViewState private var working = false
     /// Set on cancel/dismiss: an in-flight sign-in Task must not create
     /// a remote for a wizard the user has already closed (it would
     /// leave an orphan section holding a live token).
-    @State private var cancelled = false
+    @ViewState private var cancelled = false
 
     var body: some View {
         VStack(spacing: 0) {

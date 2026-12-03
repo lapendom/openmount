@@ -162,8 +162,8 @@ struct DriveRow: View {
     @EnvironmentObject var store: ConfigStore
     @EnvironmentObject var mounts: MountManager
     @EnvironmentObject var oauth: OAuthService
-    @State private var showLog = false
-    @State private var confirmRemoval = false
+    @ViewState private var showLog = false
+    @ViewState private var confirmRemoval = false
 
     var body: some View {
         HStack(spacing: 10) {
@@ -237,6 +237,9 @@ struct DriveRow: View {
                 Button("Show Error Log") { showLog = true }
             }
             if runtime.phase == .mounted {
+                Button("Refresh Folder…") {
+                    chooseFolderToRefresh()
+                }
                 Button("Force Unmount") {
                     Task { await mounts.unmount(drive, force: true) }
                 }
@@ -265,6 +268,41 @@ struct DriveRow: View {
                 Text("Only this drive is removed; the account's sign-in is kept because \(others.count) other drive\(others.count == 1 ? "" : "s") still use\(others.count == 1 ? "s" : "") it. Files already uploaded to the cloud are untouched.")
             }
         }
+    }
+
+    private func chooseFolderToRefresh() {
+        guard mounts.canRefreshFolders(drive) else {
+            showRefreshError("Eject and remount this drive in OpenMount to refresh folders.")
+            return
+        }
+
+        let panel = NSOpenPanel()
+        panel.title = "Refresh a Folder on \(drive.name)"
+        panel.message = "Choose a folder to reload its listing from the server."
+        panel.prompt = "Refresh"
+        panel.directoryURL = URL(fileURLWithPath: drive.mountPath, isDirectory: true)
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = false
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+
+        Task {
+            do {
+                try await mounts.refreshFolder(folder, on: drive)
+                NSWorkspace.shared.open(folder)
+            } catch {
+                showRefreshError(error.localizedDescription)
+            }
+        }
+    }
+
+    private func showRefreshError(_ message: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Could Not Refresh Folder"
+        alert.informativeText = message
+        alert.runModal()
     }
 
     @ViewBuilder

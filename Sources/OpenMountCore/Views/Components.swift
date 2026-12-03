@@ -1,5 +1,8 @@
 import SwiftUI
 
+// Use the property wrapper on SDKs whose Command Line Tools lack SwiftUIMacros.
+typealias ViewState<Value> = SwiftUI.State<Value>
+
 /// Shared visual components for the popover, wizard, and settings windows.
 
 struct StatusDot: View {

@@ -8,10 +8,10 @@ struct OnboardingView: View {
     @EnvironmentObject var mounts: MountManager
     @Environment(\.dismiss) private var dismiss
 
-    @State private var rcloneError: String?
-    @State private var fuseError: String?
-    @State private var rcloneWorking = false
-    @State private var fuseWorking = false
+    @ViewState private var rcloneError: String?
+    @ViewState private var fuseError: String?
+    @ViewState private var rcloneWorking = false
+    @ViewState private var fuseWorking = false
 
     var body: some View {
         VStack(spacing: 0) {

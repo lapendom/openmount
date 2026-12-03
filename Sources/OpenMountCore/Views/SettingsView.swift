@@ -26,7 +26,7 @@ struct GeneralSettingsTab: View {
     @EnvironmentObject var store: ConfigStore
     @EnvironmentObject var loginItem: LoginItemManager
     @EnvironmentObject var mounts: MountManager
-    @State private var loginError: String?
+    @ViewState private var loginError: String?
 
     var body: some View {
         Form {
@@ -74,7 +74,7 @@ struct GeneralSettingsTab: View {
         .onAppear { loginAtLogin = loginItem.enabled }
     }
 
-    @State private var loginAtLogin = false
+    @ViewState private var loginAtLogin = false
 }
 
 private extension Optional {
@@ -94,9 +94,9 @@ struct BinariesSettingsTab: View {
     @EnvironmentObject var dependencies: DependencyManager
     @EnvironmentObject var rclone: RcloneService
 
-    @State private var customPath: String = ""
-    @State private var working = false
-    @State private var message: String?
+    @ViewState private var customPath: String = ""
+    @ViewState private var working = false
+    @ViewState private var message: String?
 
     var body: some View {
         Form {
@@ -226,8 +226,8 @@ struct CacheSettingsTab: View {
     @EnvironmentObject var store: ConfigStore
     @EnvironmentObject var mounts: MountManager
 
-    @State private var clearing = false
-    @State private var message: String?
+    @ViewState private var clearing = false
+    @ViewState private var message: String?
 
     private var anyMounted: Bool {
         store.drives.contains { mounts.phase(for: $0.id) == .mounted }
