@@ -91,16 +91,31 @@ final class ConfigStore: ObservableObject {
     }
 
     private func persist() {
-        let payload = Persisted(drives: drives, settings: settings)
         do {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let data = try encoder.encode(payload)
-            try data.write(to: fileURL, options: [.atomic])
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+            try write(drives: drives)
         } catch {
             Log.config.error("Failed to save config.json: \(error.localizedDescription, privacy: .public)")
         }
+    }
+
+    private func write(drives: [CloudDrive]) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(Persisted(drives: drives, settings: settings))
+        try data.write(to: fileURL, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+    }
+
+    @discardableResult
+    func updateDrive(_ id: UUID, change: (inout CloudDrive) -> Void) throws -> CloudDrive {
+        guard let index = drives.firstIndex(where: { $0.id == id }) else {
+            throw RcloneError.unexpectedMountState("This connection was removed.")
+        }
+        var updated = drives
+        change(&updated[index])
+        try write(drives: updated)
+        drives = updated
+        return updated[index]
     }
 
     private struct Persisted: Codable {

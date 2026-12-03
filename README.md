@@ -112,6 +112,14 @@ Tools versions ship a broken SwiftPM manifest compiler; `make` uses
 `scripts/build.sh`, which invokes `swiftc` directly against the macOS SDK
 and works everywhere. Both produce the same binary.
 
+### Local tools
+
+Right-click a mounted drive in the menu bar to open **Upload Queue**, schedule **Eject After Uploads**, refresh one folder, manage favorites, or **Compare Uploaded Files**. **Edit Mount Options** also works while disconnected. When the drive is mounted, applying changes waits for write-back, ejects, saves the options, and remounts the same connection.
+
+Batch comparison checks relative file names and byte sizes against the server. **Upload Missing** skips existing remote files and reruns the comparison. Save logs from the failure panel for troubleshooting.
+
+Run `make test` for unit tests. For isolated macOS mount integration tests, run `./scripts/e2e.sh --core-only`. If the shell cannot mount a test volume, build the desktop harness with `./scripts/e2e.sh --gui`, then open `build/e2e/OpenMountIntegrationTests.app`. It writes its result to `build/e2e/native-e2e.log`.
+
 ### Distribution signing
 
 `make app` signs ad-hoc, which is fine for local use. For a release

@@ -1,24 +1,32 @@
 import Foundation
 import AppKit
 
-/// Collects parsed ports from the live rclone log stream (called on a
-/// background reader queue, hence the lock).
-final class PortHolder: @unchecked Sendable {
+/// Collects rclone startup milestones off the main actor.
+final class MountStartupLog: @unchecked Sendable {
     private let lock = NSLock()
-    private(set) var rcPort: Int?
-    private(set) var nfsPort: Int?
+    private var port: Int?
+    private var progress = MountProgress.connecting
+    private var error: String?
 
-    func consume(line: String) {
-        if let port = RcloneService.parseRCPort(line: line) {
-            lock.lock()
-            rcPort = port
-            lock.unlock()
+    func consume(_ line: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        if let rcPort = RcloneService.parseRCPort(line: line) {
+            port = rcPort
+        } else if RcloneService.parseNFSPort(line: line) != nil {
+            progress = .waitingForVolume
+        } else if progress == .connecting && line.contains("vfs cache: queuing for upload") {
+            progress = .restoringUploads
         }
-        if let port = RcloneService.parseNFSPort(line: line) {
-            lock.lock()
-            nfsPort = port
-            lock.unlock()
+        if let fatal = line.range(of: "CRITICAL:") {
+            error = String(line[fatal.upperBound...]).trimmingCharacters(in: .whitespaces)
         }
+    }
+
+    var snapshot: (port: Int?, progress: MountProgress, error: String?) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (port, progress, error)
     }
 }
 
@@ -49,6 +57,13 @@ final class MountManager: ObservableObject {
     private var logBuffers: [UUID: RingBuffer] = [:]
     private var expectedExit: Set<UUID> = []
     private var exitWatchers: [UUID: Task<Void, Never>] = [:]
+    private struct MountSession: Codable {
+        let pid: Int32
+        let port: Int
+        let credentials: RCCredentials
+    }
+
+    private var ejectTasks: [UUID: Task<Bool, Never>] = [:]
     private var statsPollers: [UUID: Task<Void, Never>] = [:]
     private var healthCheckInFlight = false
 
@@ -87,7 +102,7 @@ final class MountManager: ObservableObject {
             return
         }
 
-        updateRuntime(id) { $0.phase = .mounting; $0.logTail = []; $0.lastError = nil }
+        updateRuntime(id) { $0 = DriveRuntime(phase: .mounting) }
         logBuffers[id] = RingBuffer()
 
         // Only the process spawned by THIS call may be rolled back (or its
@@ -95,6 +110,7 @@ final class MountManager: ObservableObject {
         // occupying the mount path throws before any spawn; the catch must
         // never touch it.
         var spawned: LiveProcess?
+        let startupLog = MountStartupLog()
 
         do {
             // Stale mount check FIRST: listing a stale NFS mount point can
@@ -120,13 +136,12 @@ final class MountManager: ObservableObject {
 
             let backend = drive.backend.resolved
             let rc = RCCredentials.random()
-            let ports = PortHolder()
             let buffer = logBuffers[id] ?? RingBuffer()
             let logFile = logsDirectory.appendingPathComponent("\(drive.id.uuidString).log")
 
             let spawn = try rclone.startMount(drive: drive, backend: backend, rc: rc, logFile: logFile) { line in
-                buffer.append(line)
-                ports.consume(line: line)
+                if !line.contains("as authenticated user") { buffer.append(line) }
+                startupLog.consume(line)
             }
             spawned = spawn.process
             processes[id] = spawn.process
@@ -140,12 +155,21 @@ final class MountManager: ObservableObject {
 
             // rclone restores pending VFS writes before exposing the NFS
             // mount. Large queues can take more than 30 seconds to load.
-            try await rclone.waitForMount(path: drive.mountPath, process: spawn.process, timeout: 180)
+            try await rclone.waitForMount(path: drive.mountPath, process: spawn.process, timeout: 180) {
+                let progress = startupLog.snapshot.progress
+                if self.runtime(for: id).mountProgress != progress {
+                    self.updateRuntime(id) { $0.mountProgress = progress }
+                }
+            }
+            let port = startupLog.snapshot.port
+            if let port {
+                saveSession(MountSession(pid: spawn.process.pid, port: port, credentials: rc), for: id)
+            }
 
             updateRuntime(id) {
                 $0.phase = .mounted
                 $0.startedAt = Date()
-                $0.rcPort = ports.rcPort
+                $0.rcPort = port
             }
             Log.mount.info("Mounted \(drive.name, privacy: .public) at \(drive.mountPath, privacy: .public) via \(backend.rawValue)")
 
@@ -175,7 +199,7 @@ final class MountManager: ObservableObject {
             }
             stopWatchers(id)
             rcCredentials[id] = nil
-            setFailed(id, error.localizedDescription)
+            setFailed(id, startupLog.snapshot.error ?? error.localizedDescription)
         }
     }
 
@@ -183,7 +207,7 @@ final class MountManager: ObservableObject {
 
     func unmount(_ drive: CloudDrive, force: Bool = false) async {
         let id = drive.id
-        guard phase(for: id) == .mounted else { return }
+        guard phase(for: id) == .mounted, !runtime(for: id).batchUploadInProgress else { return }
 
         updateRuntime(id) { $0.phase = .unmounting }
         expectedExit.insert(id)
@@ -267,16 +291,164 @@ final class MountManager: ObservableObject {
 
     func toggle(_ drive: CloudDrive) {
         if phase(for: drive.id) == .mounted {
-            Task { await unmount(drive) }
+            requestEject(drive)
         } else {
             Task { await mount(drive) }
         }
     }
 
-    func ejectAll() async {
-        for drive in store.drives where phase(for: drive.id) == .mounted {
-            await unmount(drive)
+    @discardableResult
+    func requestEject(_ drive: CloudDrive) -> Task<Bool, Never>? {
+        let id = drive.id
+        guard phase(for: id) == .mounted else { return nil }
+        if let task = ejectTasks[id] { return task }
+        updateRuntime(id) { $0.waitingToEject = true; $0.lastError = nil }
+        let task = Task { [weak self] in
+            guard let self else { return false }
+            defer {
+                self.ejectTasks[id] = nil
+                if self.runtimes[id] != nil { self.updateRuntime(id) { $0.waitingToEject = false } }
+            }
+            return await self.ejectWhenDrained(drive)
         }
+        ejectTasks[id] = task
+        return task
+    }
+
+    func cancelEject(_ drive: CloudDrive) {
+        ejectTasks[drive.id]?.cancel()
+    }
+
+    private func ejectWhenDrained(_ drive: CloudDrive) async -> Bool {
+        let id = drive.id
+        let pid = runtime(for: id).pid
+        var firstEmptyCheck: Date?
+        while !Task.isCancelled && phase(for: id) == .mounted && runtime(for: id).pid == pid {
+            if runtime(for: id).batchUploadInProgress {
+                firstEmptyCheck = nil
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                continue
+            }
+            let status = await activeClient(for: id)?.stats()?.diskCache?.uploadStatus
+            guard !Task.isCancelled, phase(for: id) == .mounted, runtime(for: id).pid == pid else { return false }
+            updateRuntime(id) { $0.uploadStatus = status }
+            if let status {
+                if status.isDrained {
+                    if let firstEmptyCheck, Date().timeIntervalSince(firstEmptyCheck) >= 1 {
+                        do {
+                            if try await !hasPendingCacheWrites(drive), !Task.isCancelled,
+                               phase(for: id) == .mounted, runtime(for: id).pid == pid {
+                                await unmount(drive)
+                                return phase(for: id) == .unmounted
+                            }
+                        } catch {
+                            updateRuntime(id) { $0.lastError = "Could not verify the write-back cache: \(error.localizedDescription)" }
+                            return false
+                        }
+                    }
+                    firstEmptyCheck = firstEmptyCheck ?? Date()
+                } else {
+                    firstEmptyCheck = nil
+                }
+                updateRuntime(id) {
+                    $0.lastError = status.errors > 0 || status.outOfSpace
+                        ? "Some writes need attention. Check Upload Queue before ejecting." : nil
+                }
+            } else {
+                firstEmptyCheck = nil
+                // Older OpenMount versions did not save RC credentials. A
+                // fresh disk scan plus a normal OS unmount supports their
+                // adopted volumes without treating an unavailable API as zero.
+                if activeClient(for: id) == nil || drive.readOnly {
+                    do {
+                        if try await !hasPendingCacheWrites(drive), !Task.isCancelled,
+                           phase(for: id) == .mounted, runtime(for: id).pid == pid {
+                            await unmount(drive)
+                            return phase(for: id) == .unmounted
+                        }
+                    } catch {
+                        updateRuntime(id) { $0.lastError = error.localizedDescription }
+                    }
+                }
+                updateRuntime(id) { $0.lastError = "Waiting to verify pending writes before ejecting." }
+            }
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+        }
+        return false
+    }
+
+    @discardableResult
+    func ejectAll() async -> Bool {
+        let tasks = store.drives.compactMap { requestEject($0) }
+        var succeeded = true
+        for task in tasks {
+            if await !task.value { succeeded = false }
+        }
+        return succeeded
+    }
+
+    @discardableResult
+    func applyMountOptions(_ draft: CloudDrive) async throws -> Bool {
+        let id = draft.id
+        guard let current = store.drive(id: id), !phase(for: id).isBusy else {
+            throw RcloneError.unexpectedMountState("The drive changed state. Reopen its options and try again.")
+        }
+        let remount = phase(for: id) == .mounted
+        if remount {
+            guard let eject = requestEject(current), await eject.value else { return false }
+        }
+        do {
+            if (draft.readOnly != current.readOnly || draft.vfs.cacheMode != current.vfs.cacheMode),
+               try await hasPendingCacheWrites(current) {
+                throw RcloneError.unexpectedMountState("Reconnect with the existing options and let pending writes finish before changing write or cache mode.")
+            }
+            guard !phase(for: id).isMountedLike, !phase(for: id).isBusy else {
+                throw RcloneError.unexpectedMountState("The drive changed state. Reopen its options and try again.")
+            }
+            let updated = try store.updateDrive(id) {
+                $0.backend = draft.backend
+                $0.vfs = draft.vfs
+                $0.readOnly = draft.readOnly
+                $0.mountAtLogin = draft.mountAtLogin
+            }
+            if remount {
+                await mount(updated)
+                if case .failed(let message) = phase(for: id) {
+                    throw RcloneError.unexpectedMountState("Options were saved. Remount failed: \(message)")
+                }
+            }
+            return true
+        } catch {
+            if remount, phase(for: id) == .unmounted { await mount(current) }
+            throw error
+        }
+    }
+
+    func hasPendingCacheWrites(_ drive: CloudDrive) async throws -> Bool {
+        let path = store.driveCacheDirectory(driveID: drive.id).appendingPathComponent("vfsMeta")
+        return try await Task.detached(priority: .utility) {
+            try Self.cacheContainsDirtyMetadata(at: path)
+        }.value
+    }
+
+    nonisolated private static func cacheContainsDirtyMetadata(at path: URL) throws -> Bool {
+        let fm = FileManager.default
+        do {
+            _ = try path.resourceValues(forKeys: [.isDirectoryKey])
+        } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
+            return false
+        }
+        var enumerationError: Error?
+        guard let files = fm.enumerator(at: path, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles], errorHandler: { _, error in
+            enumerationError = error
+            return false
+        }) else { throw RcloneError.unexpectedMountState("Could not read the write-back cache.") }
+        struct Metadata: Decodable { let Dirty: Bool }
+        for case let file as URL in files where try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true {
+            if try JSONDecoder().decode(Metadata.self, from: Data(contentsOf: file)).Dirty { return true }
+        }
+        if let enumerationError { throw enumerationError }
+        return false
     }
 
     // MARK: - Re-authorization
@@ -348,10 +520,13 @@ final class MountManager: ObservableObject {
     /// drive from the store.
     func deleteDrive(_ drive: CloudDrive, force: Bool = false) async throws {
         let current = phase(for: drive.id)
-        guard !current.isBusy else {
+        guard !current.isBusy, !runtime(for: drive.id).batchUploadInProgress else {
             throw RcloneError.unexpectedMountState(
                 "\(drive.name) is busy \(current == .mounting ? "mounting" : "unmounting"). Wait a moment and try again."
             )
+        }
+        guard try await !hasPendingCacheWrites(drive) else {
+            throw RcloneError.unexpectedMountState("This drive still has pending writes. Mount it and let the uploads finish before removing it.")
         }
         if current.isMountedLike {
             await unmount(drive, force: force)
@@ -367,6 +542,9 @@ final class MountManager: ObservableObject {
             if ownsLiveMount {
                 _ = try? await rclone.unmountVolume(at: drive.mountPath, force: true)
             }
+        }
+        guard try await !hasPendingCacheWrites(drive) else {
+            throw RcloneError.unexpectedMountState("This drive still has pending writes. Mount it and let the uploads finish before removing it.")
         }
         // The base remote is one account's sign-in and may be shared by
         // several drives (multi-account setups mount one account more
@@ -396,29 +574,87 @@ final class MountManager: ObservableObject {
         NSWorkspace.shared.open(url)
     }
 
+    func activeClient(for id: UUID) -> RcloneRCClient? {
+        let runtime = runtime(for: id)
+        guard runtime.phase == .mounted, let credentials = rcCredentials[id] else { return nil }
+        return RcloneRCClient(port: runtime.rcPort, credentials: credentials)
+    }
+
+    func uploadMissing(_ files: [BatchFile], from local: URL, to remote: String, on drive: CloudDrive) async throws {
+        let id = drive.id
+        guard let current = store.drive(id: id), !current.readOnly,
+              current.mountedRemote == drive.mountedRemote,
+              !runtime(for: id).waitingToEject, !runtime(for: id).batchUploadInProgress,
+              let client = activeClient(for: id) else {
+            throw RcloneError.unexpectedMountState("Reconnect with write access before uploading missing files.")
+        }
+        updateRuntime(id) { $0.batchUploadInProgress = true }
+        defer { updateRuntime(id) { $0.batchUploadInProgress = false } }
+        guard let status = await client.stats()?.diskCache?.uploadStatus, status.isDrained,
+              try await !hasPendingCacheWrites(current), phase(for: id) == .mounted else {
+            throw RcloneError.unexpectedMountState("Wait for the mount's upload queue to finish before uploading missing files.")
+        }
+        try await rclone.uploadMissing(files, from: local, to: remote)
+    }
+
+    func uploadQueue(for drive: CloudDrive) async throws -> [VFSQueueEntry] {
+        guard let client = activeClient(for: drive.id) else {
+            throw RcloneError.unexpectedMountState("Upload queue is unavailable for this mount. Reconnect from OpenMount to enable it.")
+        }
+        return try await client.uploadQueue()
+    }
+
+    func uploadError(for path: String, drive: CloudDrive) -> String? {
+        let marker = ": \(path): vfs cache: "
+        let lines = logBuffers[drive.id]?.snapshot ?? []
+        for line in lines.reversed() where line.contains("ERROR") {
+            if let range = line.range(of: marker) {
+                return String(line[range.upperBound...])
+            }
+        }
+        return nil
+    }
+
     func canRefreshFolders(_ drive: CloudDrive) -> Bool {
-        let runtime = runtime(for: drive.id)
-        return runtime.phase == .mounted && runtime.rcPort != nil && rcCredentials[drive.id] != nil
+        activeClient(for: drive.id) != nil
     }
 
     func refreshFolder(_ folder: URL, on drive: CloudDrive) async throws {
-        let runtime = runtime(for: drive.id)
-        guard runtime.phase == .mounted,
-              let credentials = rcCredentials[drive.id],
-              let client = RcloneRCClient(port: runtime.rcPort, credentials: credentials) else {
+        guard let client = activeClient(for: drive.id) else {
             throw RcloneError.unexpectedMountState("Eject and remount this drive in OpenMount to refresh folders.")
         }
         guard let path = Self.relativeFolderPath(folder, mountPath: drive.mountPath) else {
             throw RcloneError.unexpectedMountState("Choose a folder inside \(drive.name).")
         }
+        // NFS directory entries are separately cached by macOS. Refresh the
+        // parent's metadata first so the child's updated attributes are visible
+        // when the kernel revalidates its directory listing.
+        if runtime(for: drive.id).backend == .nfs && !path.isEmpty {
+            let parent = path.split(separator: "/").dropLast().joined(separator: "/")
+            try await client.refreshDirectory(parent)
+        }
         try await client.refreshDirectory(path)
     }
 
     nonisolated static func relativeFolderPath(_ folder: URL, mountPath: String) -> String? {
-        let root = URL(fileURLWithPath: RcloneService.normalizeMountPath(mountPath)).pathComponents
-        let target = URL(fileURLWithPath: RcloneService.normalizeMountPath(folder.path)).pathComponents
+        let root = URL(fileURLWithPath: RcloneService.normalizeMountPath(mountPath)).standardizedFileURL.pathComponents
+        let target = URL(fileURLWithPath: RcloneService.normalizeMountPath(folder.path)).standardizedFileURL.pathComponents
         guard target.starts(with: root) else { return nil }
         return target.dropFirst(root.count).joined(separator: "/")
+    }
+
+    private func sessionURL(for id: UUID) -> URL {
+        logsDirectory.appendingPathComponent("\(id.uuidString).session.json")
+    }
+
+    private func saveSession(_ session: MountSession, for id: UUID) {
+        let url = sessionURL(for: id)
+        do {
+            try JSONEncoder().encode(session).write(to: url, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 
     // MARK: - Launch reconciliation
@@ -437,12 +673,19 @@ final class MountManager: ObservableObject {
             }
             let pids = await rclone.findRclonePids(drive: drive)
             if let pid = pids.first {
+                let data = try? Data(contentsOf: sessionURL(for: drive.id))
+                let session = data.flatMap { try? JSONDecoder().decode(MountSession.self, from: $0) }
+                let verifiedSession = session.flatMap { $0.pid == pid && (1...65535).contains($0.port) ? $0 : nil }
+                rcCredentials[drive.id] = verifiedSession?.credentials
                 updateRuntime(drive.id) {
                     $0.phase = .mounted
                     $0.pid = pid
                     $0.isExternal = true
                     $0.startedAt = Date()
+                    $0.rcPort = verifiedSession?.port
+                    $0.backend = drive.backend.resolved
                 }
+                installStatsPoller(for: drive)
                 Log.mount.info("Adopted existing mount for \(drive.name, privacy: .public) (pid \(pid))")
             } else {
                 setFailed(
@@ -573,24 +816,25 @@ final class MountManager: ObservableObject {
         }
     }
 
-    /// Polls vfs/stats for cache usage while mounted. Transport failures
-    /// (offline) are silently ignored.
+    /// Polls the live mount for write-back progress and disk cache use.
     private func installStatsPoller(for drive: CloudDrive) {
         let id = drive.id
-        guard let port = runtime(for: id).rcPort, let creds = rcCredentials[id],
-              let client = RcloneRCClient(port: port, credentials: creds) else { return }
+        guard let client = activeClient(for: id) else { return }
         statsPollers[id] = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 20_000_000_000)
-                guard let self, self.phase(for: id) == .mounted else { return }
-                if let stats = await client.stats() {
-                    self.updateRuntime(id) { $0.cacheBytes = stats.diskCache?.bytesUsed }
+                let stats = await client.stats()
+                guard let self, !Task.isCancelled, self.phase(for: id) == .mounted else { return }
+                self.updateRuntime(id) {
+                    $0.cacheBytes = stats?.diskCache?.bytesUsed
+                    $0.uploadStatus = stats?.diskCache?.uploadStatus
                 }
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
             }
         }
     }
 
     private func stopWatchers(_ id: UUID) {
+        try? FileManager.default.removeItem(at: sessionURL(for: id))
         exitWatchers[id]?.cancel()
         exitWatchers[id] = nil
         statsPollers[id]?.cancel()

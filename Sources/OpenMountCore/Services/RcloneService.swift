@@ -5,7 +5,7 @@ import Darwin
 
 /// Random per-mount credentials for the rclone RC loopback server, so no
 /// other local process can drive our mount's API.
-struct RCCredentials: Equatable {
+struct RCCredentials: Codable, Equatable {
     let user: String
     let password: String
 
@@ -110,6 +110,11 @@ struct RcloneRCClient {
         try? await post("vfs/stats", as: VFSStats.self)
     }
 
+    func uploadQueue() async throws -> [VFSQueueEntry] {
+        let reply = try await post("vfs/queue", as: VFSQueueReply.self)
+        return reply.queue ?? []
+    }
+
     /// Best-effort root directory refresh after sleep/wake.
     func refresh() async {
         try? await refreshDirectory("")
@@ -120,7 +125,7 @@ struct RcloneRCClient {
         let response = try await post(
             "vfs/refresh",
             parameters: path.isEmpty ? [:] : ["dir": path],
-            as VFSRefreshReply.self,
+            as: VFSRefreshReply.self,
             timeout: 30
         )
         try response.checkDirectory(path)
@@ -153,10 +158,57 @@ struct VFSStats: Decodable, Equatable {
         let bytesUsed: Int64?
         let uploadsInProgress: Int?
         let uploadsQueued: Int?
+        let erroredFiles: Int?
+        let outOfSpace: Bool?
+
+        var uploadStatus: UploadStatus? {
+            guard let queued = uploadsQueued, let active = uploadsInProgress else { return nil }
+            return UploadStatus(queued: queued, active: active, errors: erroredFiles ?? 0, outOfSpace: outOfSpace ?? false)
+        }
     }
 
     let diskCache: DiskCache?
     let inUse: Int?
+}
+
+struct VFSQueueEntry: Decodable, Identifiable {
+    let id: Int64
+    let name: String
+    let size: Int64
+    let tries: Int
+    let uploading: Bool
+}
+
+private struct VFSQueueReply: Decodable {
+    let queue: [VFSQueueEntry]?
+}
+
+struct BatchFile: Decodable, Equatable {
+    let path: String
+    let size: Int64
+
+    private enum CodingKeys: String, CodingKey {
+        case path = "Path"
+        case size = "Size"
+    }
+}
+
+struct BatchAudit {
+    let localCount: Int
+    let matchingCount: Int
+    let missing: [BatchFile]
+    let mismatched: [BatchFile]
+
+    init(local: [BatchFile], remote: [BatchFile]) {
+        let byPath = Dictionary(grouping: remote, by: \.path)
+        localCount = local.count
+        missing = local.filter { byPath[$0.path] == nil }.sorted { $0.path < $1.path }
+        mismatched = local.filter { file in
+            guard let matches = byPath[file.path] else { return false }
+            return matches.count != 1 || file.size < 0 || matches[0].size != file.size
+        }.sorted { $0.path < $1.path }
+        matchingCount = local.count - missing.count - mismatched.count
+    }
 }
 
 /// Account identity reported by `rclone config userinfo` for backends
@@ -453,10 +505,16 @@ final class RcloneService: ObservableObject {
     /// Waits until the mount appears in the macOS mount table. Fails fast
     /// when the process dies first (details land in the caller's log ring
     /// buffer via the tailed log file).
-    func waitForMount(path: String, process: LiveProcess, timeout: TimeInterval) async throws {
+    func waitForMount(
+        path: String,
+        process: LiveProcess,
+        timeout: TimeInterval,
+        onPoll: () -> Void = {}
+    ) async throws {
         let normalized = Self.normalizeMountPath(path)
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
+            onPoll()
             if !process.isRunning {
                 throw RcloneError.mountProcessDied(output: "")
             }
@@ -641,6 +699,58 @@ final class RcloneService: ObservableObject {
         default:
             break
         }
+    }
+
+    func auditBatch(local: URL, remote: String) async throws -> BatchAudit {
+        async let localFiles = listBatchFiles(at: local.path)
+        async let remoteFiles = listBatchFiles(at: remote)
+        return try await BatchAudit(local: localFiles, remote: remoteFiles)
+    }
+
+    func uploadMissing(_ files: [BatchFile], from local: URL, to remote: String) async throws {
+        guard !files.isEmpty else { return }
+        let work = FileManager.default.temporaryDirectory.appendingPathComponent("openmount-copy-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: work) }
+
+        let names = files.map(\.path)
+        guard names.allSatisfy({ path in
+            path.split(separator: "/", omittingEmptySubsequences: false)
+                .allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("\0") }
+        }) else {
+            throw RcloneError.unexpectedMountState("The comparison contains an invalid relative file path.")
+        }
+        let lineSafe = names.filter { !$0.contains("\n") && !$0.contains("\r") }
+        if !lineSafe.isEmpty {
+            let manifest = work.appendingPathComponent("files.txt")
+            try (lineSafe.joined(separator: "\n") + "\n").write(to: manifest, atomically: true, encoding: .utf8)
+            try await runBatchCommand([
+                "copy", "--ignore-existing", "--files-from-raw", manifest.path, local.path, remote
+            ], timeout: 3600)
+        }
+        for name in names where name.contains("\n") || name.contains("\r") {
+            try Task.checkCancellation()
+            let destination = remote + (remote.hasSuffix(":") ? "" : "/") + name
+            try await runBatchCommand([
+                "copyto", "--ignore-existing", local.appendingPathComponent(name).path, destination
+            ], timeout: 3600)
+        }
+    }
+
+    private func listBatchFiles(at path: String) async throws -> [BatchFile] {
+        let outcome = try await runBatchCommand([
+            "lsjson", "--recursive", "--files-only", "--no-mimetype", "--no-modtime", path
+        ], timeout: 600)
+        return try JSONDecoder().decode([BatchFile].self, from: Data(outcome.stdout.utf8))
+    }
+
+    @discardableResult
+    private func runBatchCommand(_ arguments: [String], timeout: TimeInterval) async throws -> ExecOutcome {
+        let outcome = try await runRclone(["--config", configURL.path] + arguments, timeout: timeout)
+        guard outcome.succeeded else {
+            throw RcloneError.unexpectedMountState(RcloneError.tail(of: outcome.stderr))
+        }
+        return outcome
     }
 
     private func runRclone(_ arguments: [String], timeout: TimeInterval) async throws -> ExecOutcome {

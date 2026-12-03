@@ -33,6 +33,10 @@ struct MountEntry: Equatable {
 /// Ephemeral per-drive runtime state (never persisted).
 struct DriveRuntime {
     var phase: MountPhase = .unmounted
+    var mountProgress: MountProgress = .connecting
+    var uploadStatus: UploadStatus?
+    var waitingToEject = false
+    var batchUploadInProgress = false
     /// Engine actually in use for the current/last mount.
     var backend: ResolvedBackend?
     var pid: Int32?
@@ -50,4 +54,20 @@ struct DriveRuntime {
     /// True when the mount was found already running at app launch
     /// (orphan from a previous session) and was adopted rather than started.
     var isExternal = false
+}
+
+
+enum MountProgress: String, Equatable {
+    case connecting = "Connecting to remote…"
+    case restoringUploads = "Restoring upload queue…"
+    case waitingForVolume = "Waiting for macOS to mount…"
+}
+
+struct UploadStatus: Equatable {
+    let queued: Int
+    let active: Int
+    let errors: Int
+    let outOfSpace: Bool
+
+    var isDrained: Bool { queued == 0 && active == 0 && errors == 0 && !outOfSpace }
 }

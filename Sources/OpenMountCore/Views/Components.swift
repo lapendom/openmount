@@ -56,7 +56,7 @@ struct DriveStatusText: View {
                 .font(.caption)
                 .foregroundColor(.green)
             case .mounting:
-                Label("Mounting ...", systemImage: "arrow.triangle.2.circlepath")
+                Label(runtime.mountProgress.rawValue, systemImage: "arrow.triangle.2.circlepath")
                     .font(.caption).foregroundColor(.orange)
             case .unmounting:
                 Label("Unmounting ...", systemImage: "arrow.triangle.2.circlepath")
@@ -69,6 +69,17 @@ struct DriveStatusText: View {
                     .font(.caption).foregroundColor(.red)
                     .lineLimit(2)
                     .truncationMode(.tail)
+            }
+            if runtime.phase == .mounted, let status = runtime.uploadStatus {
+                Label("\(status.queued) waiting · \(status.active) uploading · \(status.errors) cache errors", systemImage: "arrow.up.circle")
+                    .font(.caption2)
+                    .foregroundColor(status.errors > 0 || status.outOfSpace ? .orange : .secondary)
+            }
+            if runtime.batchUploadInProgress {
+                Text("Uploading missing files…").font(.caption2).foregroundColor(.secondary)
+            }
+            if runtime.waitingToEject && runtime.phase == .mounted {
+                Text("Will eject after uploads finish").font(.caption2).foregroundColor(.orange)
             }
             if runtime.phase == .mounted, let warning = runtime.lastError {
                 Text(warning)
@@ -88,11 +99,28 @@ struct LogSheet: View {
     @EnvironmentObject var mounts: MountManager
     @Environment(\.dismiss) private var dismiss
 
+    private var summary: String? {
+        if case .failed(let message) = runtime.phase { return message }
+        return runtime.lastError
+    }
+
+    private var exportedText: String {
+        ([summary].compactMap { $0 } + runtime.logTail).joined(separator: "\n")
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             Text("rclone log - \(drive.name)")
                 .font(.headline)
                 .padding()
+            if let summary {
+                Text(summary)
+                    .font(.callout.weight(.medium))
+                    .foregroundColor(.red)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding([.horizontal, .bottom])
+            }
             Divider()
             ScrollView {
                 Text(runtime.logTail.joined(separator: "\n"))
@@ -105,7 +133,18 @@ struct LogSheet: View {
                 Button("Copy") {
                     let pasteboard = NSPasteboard.general
                     pasteboard.clearContents()
-                    pasteboard.setString(runtime.logTail.joined(separator: "\n"), forType: .string)
+                    pasteboard.setString(exportedText, forType: .string)
+                }
+                Button("Save Log…") {
+                    let panel = NSSavePanel()
+                    panel.nameFieldStringValue = "OpenMount-log.txt"
+                    if panel.runModal() == .OK, let url = panel.url {
+                        do {
+                            try exportedText.write(to: url, atomically: true, encoding: .utf8)
+                        } catch {
+                            NSAlert(error: error).runModal()
+                        }
+                    }
                 }
                 Spacer()
                 Button("Retry Mount") {

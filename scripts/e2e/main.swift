@@ -1,4 +1,8 @@
 import Foundation
+#if OPENMOUNT_GUI_E2E
+import AppKit
+import Darwin
+#endif
 
 // End-to-end exercise of the app's own mount pipeline against the real
 // rclone binary on this machine. Compiled with the OpenMountCore sources
@@ -35,7 +39,11 @@ struct E2ERunner {
         let rclone = RcloneService(configURL: appSupport.appendingPathComponent("rclone.conf"))
         let mounts = MountManager(store: store, rclone: rclone, dependencies: dependencies)
 
-        await dependencies.refresh()
+        let managedRclone = fm.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/OpenMount/bin/rclone")
+        let preferred = ProcessInfo.processInfo.environment["OPENMOUNT_TEST_RCLONE"]
+            ?? (fm.isExecutableFile(atPath: managedRclone.path) ? managedRclone.path : nil)
+        await dependencies.refresh(preferredRclonePath: preferred)
         await rclone.updateBinary(dependencies.rcloneURL)
         check(dependencies.rcloneState.isOK, "rclone detected (\(String(describing: dependencies.rcloneURL?.path)))")
 
@@ -53,11 +61,12 @@ struct E2ERunner {
         store.upsert(drive)
         await mounts.mount(drive)
 
-        let mountDeadline = Date().addingTimeInterval(35)
-        while Date() < mountDeadline && mounts.phase(for: drive.id) != .mounted {
-            try? await Task.sleep(nanoseconds: 200_000_000)
+        guard mounts.phase(for: drive.id) == .mounted else {
+            print("FAIL: drive reaches mounted phase (\(mounts.phase(for: drive.id)))")
+            print(mounts.runtime(for: drive.id).logTail.suffix(10).joined(separator: "\n"))
+            return 1
         }
-        check(mounts.phase(for: drive.id) == .mounted, "drive reaches .mounted phase")
+        check(true, "drive reaches .mounted phase")
 
         let runtime = mounts.runtime(for: drive.id)
         check(runtime.rcPort != nil, "rc port parsed from mount log (got \(String(describing: runtime.rcPort)))")
@@ -87,6 +96,67 @@ struct E2ERunner {
             check(propagated, "written file flushed to the underlying storage")
         }
 
+        // Exercise favorites, targeted refresh and direct backend batch verification.
+        do {
+            let folderName = "sample data"
+            let sourceFolder = sourceDir.appendingPathComponent(folderName, isDirectory: true)
+            let mountedFolder = mountPoint.appendingPathComponent(folderName, isDirectory: true)
+            try fm.createDirectory(at: sourceFolder, withIntermediateDirectories: true)
+            try await mounts.refreshFolder(mountPoint, on: drive)
+            _ = try fm.contentsOfDirectory(atPath: mountedFolder.path)
+            try Data("first".utf8).write(to: sourceFolder.appendingPathComponent("remote-only.txt"))
+            try await mounts.refreshFolder(mountedFolder, on: drive)
+            let refreshStarted = Date()
+            var refreshed = false
+            // macOS also caches NFS directory attributes independently of rclone.
+            while Date().timeIntervalSince(refreshStarted) < 65 {
+                if try fm.contentsOfDirectory(atPath: mountedFolder.path).contains("remote-only.txt") {
+                    refreshed = true
+                    break
+                }
+                try await Task.sleep(nanoseconds: 500_000_000)
+            }
+            let refreshSeconds = Date().timeIntervalSince(refreshStarted)
+            check(refreshed, "targeted refresh exposes a server-side file in a cached folder (\(Int(refreshSeconds)) s)")
+
+            let saved = try store.updateDrive(drive.id) { $0.favoriteFolders.append(folderName) }
+            let reloaded = ConfigStore(directory: appSupport)
+            reloaded.load()
+            check(reloaded.drive(id: drive.id)?.favoriteFolders == [folderName], "favorite survives config reload")
+            check(saved.folderURL(relativePath: folderName)?.path == mountedFolder.path, "favorite points inside the mounted drive")
+
+            let batchFolder = workRoot.appendingPathComponent("local-batch")
+            try fm.createDirectory(at: batchFolder, withIntermediateDirectories: true)
+            try Data("changed size".utf8).write(to: batchFolder.appendingPathComponent("remote-only.txt"))
+            let names = ["not there.txt", "two\nlines.txt"]
+            for name in names {
+                try Data("from local".utf8).write(to: batchFolder.appendingPathComponent(name))
+            }
+            let remote = "e2esrc:\(folderName)"
+            let report = try await rclone.auditBatch(local: batchFolder, remote: remote)
+            check(report.missing.map(\.path) == ["not there.txt", "two␊lines.txt"],
+                  "batch comparison finds both missing files using rclone’s canonical path encoding")
+            check(report.mismatched.map(\.path) == ["remote-only.txt"], "batch comparison reports size conflict")
+            // A destination that appears after the comparison must survive.
+            let destination = sourceFolder.appendingPathComponent(names[0])
+            try Data("arrived concurrently".utf8).write(to: destination)
+            try await rclone.uploadMissing(report.missing, from: batchFolder, to: remote)
+            check(try String(contentsOf: destination, encoding: .utf8) == "arrived concurrently", "batch upload skips a file added after the comparison")
+            check(try String(contentsOf: sourceFolder.appendingPathComponent(names[1]), encoding: .utf8) == "from local",
+                  "batch upload preserves newline file names")
+            check(try String(contentsOf: sourceFolder.appendingPathComponent("remote-only.txt"), encoding: .utf8) == "first",
+                  "batch upload preserves the conflicting remote file")
+            // Exercise the bulk path as well as the newline fallback.
+            let bulkName = "# 演示 bulk.txt"
+            try Data("bulk".utf8).write(to: batchFolder.appendingPathComponent(bulkName))
+            let followup = try await rclone.auditBatch(local: batchFolder, remote: remote)
+            try await rclone.uploadMissing(followup.missing, from: batchFolder, to: remote)
+            check(try String(contentsOf: sourceFolder.appendingPathComponent(bulkName), encoding: .utf8) == "bulk",
+                  "batched raw manifest preserves names with spaces, Unicode and a leading hash")
+        } catch {
+            check(false, "favorites, targeted refresh and batch comparison: \(error.localizedDescription)")
+        }
+
         // 4b. Adoption regression (gate cycle 2): a SECOND manager sharing
         // the same store/rclone must adopt our live mount via pgrep
         // signature matching: .mounted, external, same pid.
@@ -96,6 +166,9 @@ struct E2ERunner {
         check(adopted.phase == .mounted, "second manager adopts the live mount")
         check(adopted.isExternal, "adopted mount is marked external")
         check(adopted.pid == runtime.pid, "adopted pid matches the live rclone pid")
+        check(adopter.canRefreshFolders(drive), "adopted drive can use authenticated RC")
+        let adoptedStats = await adopter.activeClient(for: drive.id)?.stats()
+        check(adoptedStats?.diskCache != nil, "adopted RC credentials authenticate")
 
         // 5. Busy-unmount regression (gate finding F1): a held-open file must
         // keep the drive .mounted with a warning, never kill rclone.
@@ -112,8 +185,21 @@ struct E2ERunner {
         check(busyMountStillThere, "the volume itself stays mounted while busy")
         try? heldFile?.close()
 
-        // 6. Unmount through the app's safe order.
-        await mounts.unmount(drive)
+        // 6. Observe queued writes, cancel a scheduled eject, then drain and eject.
+        let queuedURL = mountPoint.appendingPathComponent("drain-before-eject.txt")
+        if (try? Data("drain".utf8).write(to: queuedURL)) != nil {
+            let queue = try? await mounts.uploadQueue(for: drive)
+            check(queue?.contains { $0.name == "drain-before-eject.txt" } == true,
+                  "real rclone queue reports a closed file waiting for upload")
+        }
+        let canceledEject = mounts.requestEject(drive)
+        mounts.cancelEject(drive)
+        let canceledResult = await canceledEject?.value
+        check(canceledResult == false && mounts.phase(for: drive.id) == .mounted, "canceling a scheduled eject keeps the mount")
+        let savedEject = mounts.requestEject(drive)
+        let ejected = await savedEject?.value
+        check(ejected == true && fm.fileExists(atPath: sourceDir.appendingPathComponent("drain-before-eject.txt").path),
+              "safe eject waits for pending file to reach the backend")
         let unmountDeadline = Date().addingTimeInterval(20)
         while Date() < unmountDeadline && mounts.phase(for: drive.id) == .unmounting {
             try? await Task.sleep(nanoseconds: 200_000_000)
@@ -131,6 +217,27 @@ struct E2ERunner {
                 try? await Task.sleep(nanoseconds: 200_000_000)
             }
             check(!alive, "rclone process exited by itself after unmount")
+        }
+
+        // Change a legacy connected drive in place and verify remount preserves its ID.
+        if mounts.phase(for: drive.id) == .unmounted {
+            await mounts.mount(drive)
+            var updated = drive
+            updated.readOnly = true
+            updated.vfs.dirCacheTimeMinutes = 1
+            do {
+                let applied = try await mounts.applyMountOptions(updated)
+                let stored = store.drive(id: drive.id)
+                check(applied && mounts.phase(for: drive.id) == .mounted, "applying mount options ejects and remounts the drive")
+                check(stored?.id == drive.id && stored?.vfs.dirCacheTimeMinutes == 1 && stored?.readOnly == true,
+                      "edited settings persist on the same drive")
+                check(stored?.favoriteFolders == ["sample data"], "editing settings preserves favorites")
+                let denied = (try? Data("do not write".utf8).write(to: mountPoint.appendingPathComponent("forbidden.txt"))) == nil
+                check(denied, "remounted read-only drive rejects writes")
+                if let stored { await mounts.unmount(stored) }
+            } catch {
+                check(false, "apply options and remount: \(error.localizedDescription)")
+            }
         }
 
         // 7. Foreign-volume regression (gate finding, round 2): a volume the
@@ -414,5 +521,51 @@ struct E2ERunner {
     }
 }
 
+#if OPENMOUNT_GUI_E2E
+@MainActor
+final class TestAppDelegate: NSObject, NSApplicationDelegate {
+    private let label = NSTextField(labelWithString: "Running isolated OpenMount tests…")
+    private var window: NSWindow?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let report = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("native-e2e.log")
+        guard let stream = freopen(report.path, "w", stdout) else {
+            NSAlert(error: CocoaError(.fileWriteUnknown)).runModal()
+            NSApp.terminate(nil)
+            return
+        }
+        setlinebuf(stream)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 140),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "OpenMount Integration Tests"
+        label.frame = NSRect(x: 20, y: 52, width: 460, height: 35)
+        window.contentView?.addSubview(label)
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        self.window = window
+        Task {
+            let result = await E2ERunner.run()
+            print("OPENMOUNT_E2E_EXIT=\(result)")
+            label.stringValue = result == 0 ? "Integration tests passed." : "Integration failed. See native-e2e.log."
+            let done = NSButton(title: "Close Tests", target: NSApp, action: #selector(NSApplication.terminate(_:)))
+            done.frame = NSRect(x: 20, y: 17, width: 115, height: 25)
+            window.contentView?.addSubview(done)
+        }
+    }
+}
+
+MainActor.assumeIsolated {
+    let app = NSApplication.shared
+    let delegate = TestAppDelegate()
+    app.delegate = delegate
+    app.setActivationPolicy(.regular)
+    withExtendedLifetime(delegate) { app.run() }
+}
+#else
 let e2eExitCode = await E2ERunner.run()
 exit(e2eExitCode)
+#endif

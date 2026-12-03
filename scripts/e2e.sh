@@ -7,6 +7,14 @@ cd "$(dirname "$0")/.."
 ARCH="$(uname -m)"
 SDK="$(xcrun --show-sdk-path 2>/dev/null || echo /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk)"
 OUT="build/e2e"
+if [ -z "${OPENMOUNT_TEST_RCLONE:-}" ]; then
+    OPENMOUNT_TEST_RCLONE="$(command -v rclone || true)"
+fi
+if [ -z "$OPENMOUNT_TEST_RCLONE" ]; then
+    OPENMOUNT_TEST_RCLONE="$HOME/Library/Application Support/OpenMount/bin/rclone"
+fi
+test -x "$OPENMOUNT_TEST_RCLONE" || { echo "Set OPENMOUNT_TEST_RCLONE to an executable rclone binary." >&2; exit 1; }
+export OPENMOUNT_TEST_RCLONE
 mkdir -p "$OUT"
 
 CORE_SOURCES=(
@@ -25,23 +33,51 @@ CORE_SOURCES=(
     Sources/OpenMountCore/MenuBarController.swift
     Sources/OpenMountCore/Views/Components.swift
     Sources/OpenMountCore/Views/MenuBarView.swift
+    Sources/OpenMountCore/Views/DriveToolsView.swift
     Sources/OpenMountCore/Views/AddConnectionView.swift
     Sources/OpenMountCore/Views/OnboardingView.swift
     Sources/OpenMountCore/Views/SettingsView.swift
 )
 
-swiftc \
+TARGET="$OUT/e2e"
+EXTRA_FLAGS=()
+if [ "${1:-}" = "--gui" ]; then
+    APP="$OUT/OpenMountIntegrationTests.app"
+    mkdir -p "$APP/Contents/MacOS"
+    cat > "$APP/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleName</key><string>OpenMount Integration Tests</string>
+  <key>CFBundleIdentifier</key><string>org.openmount.integration-tests</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleExecutable</key><string>OpenMountIntegrationTests</string>
+  <key>CFBundleVersion</key><string>1</string>
+</dict></plist>
+PLIST
+    TARGET="$APP/Contents/MacOS/OpenMountIntegrationTests"
+    EXTRA_FLAGS=(-D OPENMOUNT_GUI_E2E)
+fi
+
+swiftc ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} \
     -swift-version 5 \
     -target "${ARCH}-apple-macos13.0" \
     -sdk "$SDK" \
     -module-name OpenMountE2E \
     -Onone \
     -emit-executable \
-    -o "$OUT/e2e" \
+    -o "$TARGET" \
     "${CORE_SOURCES[@]}" \
     scripts/e2e/main.swift
 
+if [ "${1:-}" = "--gui" ]; then
+    codesign --force --sign - "$APP"
+    printf 'Built %s/%s\n' "$PWD" "$APP"
+    exit 0
+fi
+
 "$OUT/e2e"
+if [ "${1:-}" = "--core-only" ]; then exit 0; fi
 
 # ---- Reviewer-gate mechanism checks (F2): mount survival semantics ----
 # 1. PIPE stdio must kill rclone after parent death (the failure mode the
@@ -57,7 +93,7 @@ python3 - "$E2E_ROOT" <<'PYEOF'
 import subprocess, sys, os
 root = sys.argv[1]
 p = subprocess.Popen(
-    ["/usr/local/bin/rclone", "nfsmount", f"{root}/src", f"{root}/mnt",
+    [os.environ["OPENMOUNT_TEST_RCLONE"], "nfsmount", f"{root}/src", f"{root}/mnt",
      "--vfs-cache-mode", "full", "--log-level", "INFO"],
     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 print(p.pid, flush=True)
@@ -77,7 +113,7 @@ sleep 1
 diskutil unmount "$E2E_ROOT/mnt" >/dev/null 2>&1 || true
 
 # Check 2: the app's design (null stdio + log file)
-( /usr/local/bin/rclone nfsmount "$E2E_ROOT/src" "$E2E_ROOT/mnt" \
+( "$OPENMOUNT_TEST_RCLONE" nfsmount "$E2E_ROOT/src" "$E2E_ROOT/mnt" \
     --vfs-cache-mode full --log-level INFO --log-file "$E2E_ROOT/mount.log" \
     > /dev/null 2>&1 < /dev/null & )
 sleep 3

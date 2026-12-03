@@ -31,6 +31,42 @@ struct ParsingTests {
         #expect(RcloneService.parseNFSPort(line: "NOTICE: Serving remote control on http://127.0.0.1:64702/") == nil)
     }
 
+    @Test func mountStartupDistinguishesRestoreAndNFSReadiness() {
+        let startup = MountStartupLog()
+        #expect(startup.snapshot.progress == .connecting)
+        startup.consume("NOTICE: Serving remote control on http://127.0.0.1:5551/")
+        startup.consume("INFO : file: vfs cache: queuing for upload in 5s")
+        #expect(startup.snapshot.port == 5551)
+        #expect(startup.snapshot.progress == .restoringUploads)
+        startup.consume("NOTICE: NFS Server running at 127.0.0.1:5552")
+        startup.consume("INFO : file: vfs cache: queuing for upload in 5s")
+        #expect(startup.snapshot.progress == .waitingForVolume)
+        startup.consume("CRITICAL: mount refused")
+        #expect(startup.snapshot.error == "mount refused")
+    }
+
+    @Test func uploadStatsDoNotTreatFailuresOrUnknownCountersAsDrained() throws {
+        let decoder = JSONDecoder()
+        func decode(_ json: String) throws -> UploadStatus? {
+            try decoder.decode(VFSStats.self, from: Data(json.utf8)).diskCache?.uploadStatus
+        }
+        #expect(try decode(#"{"diskCache":{"uploadsQueued":0,"uploadsInProgress":0,"erroredFiles":0}}"#)?.isDrained == true)
+        #expect(try decode(#"{"diskCache":{"uploadsQueued":0,"uploadsInProgress":0,"erroredFiles":1}}"#)?.isDrained == false)
+        #expect(try decode(#"{"diskCache":{"uploadsQueued":0,"uploadsInProgress":0,"outOfSpace":true}}"#)?.isDrained == false)
+        #expect(try decode(#"{"diskCache":{"uploadsQueued":1,"uploadsInProgress":0}}"#)?.isDrained == false)
+        #expect(try decode(#"{"diskCache":{"uploadsQueued":0}}"#) == nil)
+    }
+
+    @Test func batchComparisonIsOneWayAndFlagsDuplicateRemotePaths() throws {
+        let decoder = JSONDecoder()
+        let local = try decoder.decode([BatchFile].self, from: Data(#"[{"Path":"same","Size":7},{"Path":"missing","Size":9},{"Path":"duplicate","Size":9},{"Path":"changed","Size":12}]"#.utf8))
+        let remote = try decoder.decode([BatchFile].self, from: Data(#"[{"Path":"same","Size":7},{"Path":"duplicate","Size":9},{"Path":"duplicate","Size":9},{"Path":"changed","Size":15},{"Path":"remote-only","Size":22}]"#.utf8))
+        let result = BatchAudit(local: local, remote: remote)
+        #expect(result.matchingCount == 1)
+        #expect(result.missing.map(\.path) == ["missing"])
+        #expect(result.mismatched.map(\.path) == ["changed", "duplicate"])
+    }
+
     // MARK: authorize token
 
     @Test func parseAuthorizeTokenFromDocumentedFormat() {

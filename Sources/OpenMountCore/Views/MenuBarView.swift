@@ -162,7 +162,13 @@ struct DriveRow: View {
     @EnvironmentObject var store: ConfigStore
     @EnvironmentObject var mounts: MountManager
     @EnvironmentObject var oauth: OAuthService
-    @ViewState private var showLog = false
+    private enum Tool: String, Identifiable {
+        case log, options, queue, audit
+        var id: String { rawValue }
+    }
+
+    @ViewState private var tool: Tool?
+    @ViewState private var confirmForceEject = false
     @ViewState private var confirmRemoval = false
 
     var body: some View {
@@ -227,6 +233,8 @@ struct DriveRow: View {
                 mounts.openInFinder(drive)
             }
             .disabled(runtime.phase != .mounted)
+            Button("Edit Mount Options…") { tool = .options }
+                .disabled(runtime.phase.isBusy)
             if drive.provider.authKind == .oauth, runtime.phase == .unmounted || runtime.phase.isFailure {
                 Button("Fix sign-in...") {
                     Task { await mounts.reauthorize(drive, oauth: oauth) }
@@ -234,15 +242,33 @@ struct DriveRow: View {
                 .help("Opens the provider's sign-in page again and stores the fresh token for this account, then remounts")
             }
             if case .failed = runtime.phase {
-                Button("Show Error Log") { showLog = true }
+                Button("Show Error Log") { tool = .log }
             }
             if runtime.phase == .mounted {
-                Button("Refresh Folder…") {
-                    chooseFolderToRefresh()
+                Button("Upload Queue…") { tool = .queue }
+                if runtime.waitingToEject {
+                    Button("Cancel Scheduled Eject") { mounts.cancelEject(drive) }
+                } else {
+                    Button("Eject After Uploads") { mounts.requestEject(drive) }
                 }
-                Button("Force Unmount") {
-                    Task { await mounts.unmount(drive, force: true) }
+                Button("Refresh Folder…") { chooseFolderToRefresh() }
+                Menu("Favorite Folders") {
+                    ForEach(drive.favoriteFolders, id: \.self) { path in
+                        Button(path.isEmpty ? "/" : path) { openFavorite(path) }
+                    }
+                    Button("Add Folder…") { addFavorite() }
+                    if !drive.favoriteFolders.isEmpty {
+                        Menu("Remove Favorite") {
+                            ForEach(drive.favoriteFolders, id: \.self) { path in
+                                Button(path.isEmpty ? "/" : path) { removeFavorite(path) }
+                            }
+                        }
+                    }
                 }
+                Button("Compare Uploaded Files…") { tool = .audit }
+                Divider()
+                Button("Force Unmount…", role: .destructive) { confirmForceEject = true }
+                    .disabled(runtime.batchUploadInProgress)
             }
             Divider()
             Button("Remove Drive...", role: .destructive) {
@@ -250,13 +276,31 @@ struct DriveRow: View {
             }
             .disabled(runtime.phase == .mounted || runtime.phase.isBusy)
         }
-        .sheet(isPresented: $showLog) {
-            LogSheet(drive: drive, runtime: runtime)
+        .sheet(item: $tool) { selected in
+            switch selected {
+            case .log: LogSheet(drive: drive, runtime: runtime)
+            case .options: DriveOptionsSheet(drive: drive)
+            case .queue: UploadQueueSheet(drive: drive)
+            case .audit: BatchAuditSheet(drive: drive)
+            }
+        }
+        .alert("Force Unmount \(drive.name)?", isPresented: $confirmForceEject) {
+            Button("Force Unmount", role: .destructive) {
+                mounts.cancelEject(drive)
+                Task { await mounts.unmount(drive, force: true) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Open file operations and in-progress uploads can be interrupted.")
         }
         .alert("Remove \(drive.name)?", isPresented: $confirmRemoval) {
             Button("Remove", role: .destructive) {
                 Task {
-                    try? await mounts.deleteDrive(drive, force: true)
+                    do {
+                        try await mounts.deleteDrive(drive, force: true)
+                    } catch {
+                        showFolderError("Could Not Remove Drive", error.localizedDescription)
+                    }
                 }
             }
             Button("Cancel", role: .cancel) {}
@@ -272,35 +316,64 @@ struct DriveRow: View {
 
     private func chooseFolderToRefresh() {
         guard mounts.canRefreshFolders(drive) else {
-            showRefreshError("Eject and remount this drive in OpenMount to refresh folders.")
+            showFolderError("Could Not Refresh Folder", "Eject and remount this drive in OpenMount to refresh folders.")
             return
         }
+        if let folder = FolderPicker.choose(
+            title: "Refresh a Folder on \(drive.name)",
+            initial: drive.folderURL(relativePath: ""),
+            prompt: "Refresh"
+        ) {
+            refreshAndOpen(folder)
+        }
+    }
 
-        let panel = NSOpenPanel()
-        panel.title = "Refresh a Folder on \(drive.name)"
-        panel.message = "Choose a folder to reload its listing from the server."
-        panel.prompt = "Refresh"
-        panel.directoryURL = URL(fileURLWithPath: drive.mountPath, isDirectory: true)
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.canCreateDirectories = false
-        guard panel.runModal() == .OK, let folder = panel.url else { return }
-
+    private func refreshAndOpen(_ folder: URL) {
         Task {
             do {
                 try await mounts.refreshFolder(folder, on: drive)
                 NSWorkspace.shared.open(folder)
             } catch {
-                showRefreshError(error.localizedDescription)
+                showFolderError("Could Not Refresh Folder", error.localizedDescription)
             }
         }
     }
 
-    private func showRefreshError(_ message: String) {
+    private func openFavorite(_ path: String) {
+        guard let folder = drive.folderURL(relativePath: path) else {
+            showFolderError("Could Not Open Folder", "This favorite has an invalid path.")
+            return
+        }
+        refreshAndOpen(folder)
+    }
+
+    private func addFavorite() {
+        guard let folder = FolderPicker.choose(title: "Add a Favorite Folder", initial: drive.folderURL(relativePath: "")) else { return }
+        guard let path = MountManager.relativeFolderPath(folder, mountPath: drive.mountPath) else {
+            showFolderError("Could Not Add Favorite", "Choose a folder inside \(drive.name).")
+            return
+        }
+        do {
+            try store.updateDrive(drive.id) {
+                if !$0.favoriteFolders.contains(path) { $0.favoriteFolders.append(path) }
+            }
+        } catch {
+            showFolderError("Could Not Add Favorite", error.localizedDescription)
+        }
+    }
+
+    private func removeFavorite(_ path: String) {
+        do {
+            try store.updateDrive(drive.id) { $0.favoriteFolders.removeAll { $0 == path } }
+        } catch {
+            showFolderError("Could Not Remove Favorite", error.localizedDescription)
+        }
+    }
+
+    private func showFolderError(_ title: String, _ message: String) {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Could Not Refresh Folder"
+        alert.messageText = title
         alert.informativeText = message
         alert.runModal()
     }

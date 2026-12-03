@@ -190,6 +190,7 @@ struct CloudDrive: Codable, Identifiable, Equatable {
     /// legacy derived name (remoteName + "_crypt"), matching v0.1.0
     /// configs byte for byte.
     var cryptSectionName: String? = nil
+    var favoriteFolders: [String] = []
 
     init(name: String, remoteName: String, provider: ProviderKind, mountPath: String) {
         self.name = name
@@ -200,7 +201,7 @@ struct CloudDrive: Codable, Identifiable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, remoteName, provider, mountPath, backend, readOnly, mountAtLogin, vfs, crypt, extraArguments
-        case accountLabel, remotePath, cryptSectionName
+        case accountLabel, remotePath, cryptSectionName, favoriteFolders
     }
 
     init(from decoder: Decoder) throws {
@@ -219,6 +220,7 @@ struct CloudDrive: Codable, Identifiable, Equatable {
         accountLabel = try c.decodeIfPresent(String.self, forKey: .accountLabel)
         remotePath = try c.decodeIfPresent(String.self, forKey: .remotePath)
         cryptSectionName = try c.decodeIfPresent(String.self, forKey: .cryptSectionName)
+        favoriteFolders = try c.decodeIfPresent([String].self, forKey: .favoriteFolders) ?? []
     }
 
     /// The rclone remote (with trailing colon) that should be mounted:
@@ -238,6 +240,14 @@ struct CloudDrive: Codable, Identifiable, Equatable {
         let trimmed = raw.trimmingCharacters(in: .whitespaces)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         return trimmed.isEmpty ? nil : trimmed
+    }
+
+    func folderURL(relativePath: String) -> URL? {
+        let components = relativePath.split(separator: "/", omittingEmptySubsequences: false)
+        let root = URL(fileURLWithPath: mountPath, isDirectory: true)
+        guard !relativePath.isEmpty else { return root }
+        guard components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("\0") }) else { return nil }
+        return root.appendingPathComponent(relativePath, isDirectory: true)
     }
 
     var cryptRemoteName: String? {
