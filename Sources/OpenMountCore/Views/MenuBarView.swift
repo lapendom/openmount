@@ -1,155 +1,177 @@
 import SwiftUI
 import AppKit
 
-/// Menu bar popover: drive list with one-click mount toggles, quick actions
-/// (Open in Finder, Eject All, Settings, Quit), dependency and network
-/// banners, and error surfacing with the rclone log.
+/// Drive controls and application actions in the status item popover.
 struct MenuBarView: View {
     @EnvironmentObject var store: ConfigStore
     @EnvironmentObject var mounts: MountManager
     @EnvironmentObject var dependencies: DependencyManager
-    @EnvironmentObject var loginItem: LoginItemManager
     @Environment(\.openWindow) private var openWindow
+    @ViewState private var driveListHeight: CGFloat = 64
+
+    private let driveListLimit: CGFloat = 400
+
+    private var mountedCount: Int {
+        store.drives.filter { mounts.phase(for: $0.id) == .mounted }.count
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             header
-            Divider()
-            if case .failed(let message) = dependencies.rcloneState {
-                banner(icon: "exclamationmark.triangle", text: "rclone problem: \(message)", tint: .red)
-            } else if !dependencies.rcloneState.isOK {
-                dependencyBanner
-            }
             if !mounts.networkOnline {
-                banner(icon: "wifi.slash", text: "Network offline - drives may be unresponsive", tint: .orange)
+                notice("Network offline. Drives may be unresponsive.", icon: "wifi.slash")
             }
-            if dependencies.rcloneState.isOK {
+            switch dependencies.rcloneState {
+            case .ok:
                 if store.drives.isEmpty {
                     emptyState
                 } else {
                     driveList
                 }
+            case .checking:
+                dependencyProgress("Checking rclone…")
+            case .installing(let step):
+                dependencyProgress(step)
+            case .missing:
+                notice("rclone is not installed.", icon: "exclamationmark.triangle")
+                Button("Get Started") { openWindow(id: "onboarding") }
+                    .padding(.bottom, 16)
+            case .failed(let message):
+                notice("rclone: \(message)", icon: "exclamationmark.triangle")
             }
             Divider()
             footer
         }
-        .frame(width: 356)
+        .frame(width: 384)
     }
 
-    // MARK: Header
-
     private var header: some View {
-        HStack(spacing: 8) {
-            Text("OpenMount")
-                .font(.headline)
-            Spacer()
-            Button {
-                openWindow(id: "add-connection")
-            } label: {
-                Image(systemName: "plus")
+        HStack(spacing: 10) {
+            Image(systemName: "externaldrive.fill")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 34, height: 34)
+                .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("OpenMount")
+                    .font(.headline)
+                if !store.drives.isEmpty {
+                    Text("\(mountedCount) of \(store.drives.count) mounted")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
-            .help("Add a cloud drive")
+            Spacer()
+            if !store.drives.isEmpty {
+                Button {
+                    openWindow(id: "add-connection")
+                } label: {
+                    Label("Add Drive", systemImage: "plus")
+                }
+                .help("Add a cloud drive")
+            }
             Button {
                 openWindow(id: "settings")
             } label: {
-                Image(systemName: "gearshape")
+                Label("Settings", systemImage: "gearshape").labelStyle(.iconOnly)
             }
             .help("Settings")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .controlSize(.small)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
     }
 
-    // MARK: Banners
+    private func notice(_ title: String, icon: String) -> some View {
+        Label(title, systemImage: icon)
+            .font(.callout)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+            .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            .padding(.horizontal, 14)
+            .padding(.bottom, 8)
+    }
 
-    private var dependencyBanner: some View {
+    private func dependencyProgress(_ title: String) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundColor(.orange)
-            Text("rclone is not installed")
-                .font(.callout)
-            Spacer()
-            Button("Get Started") {
-                openWindow(id: "onboarding")
-            }
-            .controlSize(.small)
+            ProgressView().controlSize(.small)
+            Text(title).font(.callout)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Color.orange.opacity(0.08))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
     }
-
-    private func banner(icon: String, text: String, tint: Color) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: icon).foregroundColor(tint)
-            Text(text).font(.caption).foregroundColor(tint)
-            Spacer()
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-    }
-
-    // MARK: Drive list
 
     private var driveList: some View {
         ScrollView {
-            VStack(spacing: 0) {
-                ForEach(store.drives) { drive in
-                    DriveRow(drive: drive, runtime: mounts.runtime(for: drive.id))
-                    if drive.id != store.drives.last?.id {
-                        Divider().padding(.horizontal, 12)
-                    }
+            driveRows.background {
+                GeometryReader { geometry in
+                    Color.clear.preference(key: DriveListHeight.self, value: geometry.size.height)
                 }
             }
         }
-        .frame(maxHeight: 420)
+        .frame(height: min(driveListHeight, driveListLimit))
+        .scrollDisabled(driveListHeight <= driveListLimit)
+        .onPreferenceChange(DriveListHeight.self) { height in
+            if height > 0 { driveListHeight = height.rounded(.up) }
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 12)
+    }
+
+    private var driveRows: some View {
+        VStack(spacing: 0) {
+            ForEach(store.drives) { drive in
+                DriveRow(drive: drive, runtime: mounts.runtime(for: drive.id))
+                if drive.id != store.drives.last?.id {
+                    Divider().padding(.leading, 50)
+                }
+            }
+        }
+        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private var emptyState: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 8) {
             Image(systemName: "externaldrive.badge.icloud")
-                .font(.system(size: 34))
-                .foregroundColor(.secondary)
-                .padding(.top, 18)
-            Text("No cloud drives yet")
+                .font(.system(size: 28, weight: .light))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text("No drives connected")
                 .font(.callout.weight(.medium))
-            Text("Mount Google Drive, OneDrive, Dropbox, S3 or SFTP as a volume on your Mac.")
-                .font(.caption)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
-            Button("Add Connection") {
-                openWindow(id: "add-connection")
-            }
-            .controlSize(.large)
-            .padding(.bottom, 18)
+            Button("Add a Drive") { openWindow(id: "add-connection") }
+                .buttonStyle(.borderedProminent)
         }
-        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 20)
     }
 
-    // MARK: Footer
-
     private var footer: some View {
-        HStack(spacing: 14) {
-            Button("Eject All") {
+        HStack {
+            Button {
                 Task { await mounts.ejectAll() }
+            } label: {
+                Label("Eject All", systemImage: "eject")
             }
-            .disabled(!store.drives.contains { mounts.phase(for: $0.id) == .mounted })
+            .help("Eject all mounted drives after pending uploads finish")
+            .disabled(mountedCount == 0)
             Spacer()
-            Text("\(store.drives.filter { mounts.phase(for: $0.id) == .mounted }.count)/\(store.drives.count) mounted")
-                .font(.caption)
-                .foregroundColor(.secondary)
-            Spacer()
-            Button("Settings") {
-                openWindow(id: "settings")
-            }
-            Button("Quit") {
+            Button("Quit OpenMount") {
                 NSApp.terminate(nil)
             }
         }
-        .buttonStyle(.link)
-        .font(.callout)
-        .padding(.horizontal, 12)
+        .controlSize(.small)
+        .buttonStyle(.bordered)
+        .padding(.horizontal, 14)
         .padding(.vertical, 10)
+    }
+}
+
+private struct DriveListHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }
 
@@ -171,111 +193,59 @@ struct DriveRow: View {
     @ViewState private var confirmForceEject = false
     @ViewState private var confirmRemoval = false
 
+    private var details: [String] {
+        var details = [drive.accountLabel, drive.sanitizedRemotePath.map { "Folder: \($0)" }].compactMap { $0 }
+        if runtime.phase == .mounted, store.settings.showCacheUsage, let cacheBytes = runtime.cacheBytes {
+            details.append("Cache: \(SizeFormatter.string(fromBytes: cacheBytes))")
+        }
+        return details
+    }
+
     var body: some View {
-        HStack(spacing: 10) {
-            ProviderIcon(provider: drive.provider)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
+        HStack(alignment: .top, spacing: 8) {
+            ProviderIcon(provider: drive.provider, size: 32)
+                .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 5) {
                     Text(drive.name)
-                        .font(.body.weight(.medium))
+                        .font(.callout.weight(.semibold))
+                        .lineLimit(1)
+                        .help(drive.name)
                     if drive.crypt != nil {
                         Image(systemName: "lock")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Encrypted")
                             .help("Encrypted with rclone crypt")
                     }
                     if drive.readOnly {
-                        Text("RO").font(.caption2)
-                            .foregroundColor(.secondary)
-                            .padding(.horizontal, 3)
-                            .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Color.secondary.opacity(0.4)))
+                        Text("Read-only")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
                     }
-                }
-                if let accountLabel = drive.accountLabel {
-                    // Which account this drive mounts (multi-account
-                    // setups): email or user-typed label, never a secret.
-                    Text(accountLabel)
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                if let remotePath = drive.sanitizedRemotePath {
-                    // The subfolder this drive exposes, when not the root.
-                    Text(remotePath)
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    Spacer(minLength: 8)
+                    rowActions
+                        .fixedSize()
                 }
                 DriveStatusText(runtime: runtime)
-                if let cacheBytes = runtime.cacheBytes,
-                   store.settings.showCacheUsage,
-                   runtime.phase == .mounted {
-                    Text("VFS cache \(SizeFormatter.string(fromBytes: cacheBytes))")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
+                if runtime.phase == .mounted, let status = runtime.uploadStatus, !status.isDrained {
+                    queueButton(status)
+                }
+                if !details.isEmpty {
+                    let detail = details.joined(separator: " · ")
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .help(detail)
                 }
             }
-            Spacer()
-            control
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
+        .padding(10)
         .contentShape(Rectangle())
-        .onTapGesture {
-            if runtime.phase == .mounted {
-                mounts.openInFinder(drive)
-            }
-        }
-        .contextMenu {
-            Button("Open in Finder") {
-                mounts.openInFinder(drive)
-            }
-            .disabled(runtime.phase != .mounted)
-            Button("Edit Mount Options…") { tool = .options }
-                .disabled(runtime.phase.isBusy)
-            if drive.provider.authKind == .oauth, runtime.phase == .unmounted || runtime.phase.isFailure {
-                Button("Fix sign-in...") {
-                    Task { await mounts.reauthorize(drive, oauth: oauth) }
-                }
-                .help("Opens the provider's sign-in page again and stores the fresh token for this account, then remounts")
-            }
-            if case .failed = runtime.phase {
-                Button("Show Error Log") { tool = .log }
-            }
-            if runtime.phase == .mounted {
-                Button("Upload Queue…") { tool = .queue }
-                if runtime.waitingToEject {
-                    Button("Cancel Scheduled Eject") { mounts.cancelEject(drive) }
-                } else {
-                    Button("Eject After Uploads") { mounts.requestEject(drive) }
-                }
-                Button("Refresh Folder…") { chooseFolderToRefresh() }
-                Menu("Favorite Folders") {
-                    ForEach(drive.favoriteFolders, id: \.self) { path in
-                        Button(path.isEmpty ? "/" : path) { openFavorite(path) }
-                    }
-                    Button("Add Folder…") { addFavorite() }
-                    if !drive.favoriteFolders.isEmpty {
-                        Menu("Remove Favorite") {
-                            ForEach(drive.favoriteFolders, id: \.self) { path in
-                                Button(path.isEmpty ? "/" : path) { removeFavorite(path) }
-                            }
-                        }
-                    }
-                }
-                Button("Compare Uploaded Files…") { tool = .audit }
-                Divider()
-                Button("Force Unmount…", role: .destructive) { confirmForceEject = true }
-                    .disabled(runtime.batchUploadInProgress)
-            }
-            Divider()
-            Button("Remove Drive...", role: .destructive) {
-                confirmRemoval = true
-            }
-            .disabled(runtime.phase == .mounted || runtime.phase.isBusy)
-        }
+        .contextMenu { driveActions }
         .sheet(item: $tool) { selected in
             switch selected {
             case .log: LogSheet(drive: drive, runtime: runtime)
@@ -312,6 +282,24 @@ struct DriveRow: View {
                 Text("Only this drive is removed; the account's sign-in is kept because \(others.count) other drive\(others.count == 1 ? "" : "s") still use\(others.count == 1 ? "s" : "") it. Files already uploaded to the cloud are untouched.")
             }
         }
+    }
+
+    private var rowActions: some View {
+        HStack(spacing: 5) {
+            control
+            Menu {
+                driveActions
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 14))
+                    .frame(width: 24, height: 24)
+            }
+            .menuIndicator(.hidden)
+            .menuStyle(.borderlessButton)
+            .accessibilityLabel("More actions for \(drive.name)")
+            .help("More actions")
+        }
+        .controlSize(.small)
     }
 
     private func chooseFolderToRefresh() {
@@ -378,19 +366,113 @@ struct DriveRow: View {
         alert.runModal()
     }
 
+    private func queueButton(_ status: UploadStatus) -> some View {
+        let hasProblem = status.errors > 0 || status.outOfSpace
+        let summary = [
+            status.queued > 0 ? "\(status.queued) waiting" : nil,
+            status.active > 0 ? "\(status.active) uploading" : nil,
+            status.errors > 0 ? "\(status.errors) cache errors" : nil,
+            status.outOfSpace ? "Cache disk full" : nil,
+        ].compactMap { $0 }.joined(separator: " · ")
+        return Button {
+            tool = .queue
+        } label: {
+            Label {
+                Text(summary).foregroundStyle(hasProblem ? Color.primary : Color.accentColor)
+            } icon: {
+                Image(systemName: hasProblem ? "exclamationmark.circle" : "arrow.up.circle")
+                    .foregroundStyle(hasProblem ? Color.orange : Color.accentColor)
+            }
+            .font(.caption.weight(.medium))
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("Upload Queue: \(summary)")
+        .help("Open Upload Queue")
+    }
+
+    @ViewBuilder
+    private var driveActions: some View {
+        if runtime.phase == .mounted {
+            Button("Open in Finder") { mounts.openInFinder(drive) }
+            Button("Upload Queue…") { tool = .queue }
+            if runtime.waitingToEject {
+                Button("Cancel Scheduled Eject") { mounts.cancelEject(drive) }
+            } else {
+                Button("Eject After Uploads") { mounts.requestEject(drive) }
+            }
+            Divider()
+            Button("Refresh Folder…") { chooseFolderToRefresh() }
+            Menu("Favorite Folders") {
+                ForEach(drive.favoriteFolders, id: \.self) { path in
+                    Button(path.isEmpty ? "/" : path) { openFavorite(path) }
+                }
+                Button("Add Folder…") { addFavorite() }
+                if !drive.favoriteFolders.isEmpty {
+                    Menu("Remove Favorite") {
+                        ForEach(drive.favoriteFolders, id: \.self) { path in
+                            Button(path.isEmpty ? "/" : path) { removeFavorite(path) }
+                        }
+                    }
+                }
+            }
+            Button("Compare Uploaded Files…") { tool = .audit }
+            Divider()
+        }
+        Button("Edit Mount Options…") { tool = .options }
+            .disabled(runtime.phase.isBusy)
+        if drive.provider.authKind == .oauth, runtime.phase == .unmounted || runtime.phase.isFailure {
+            Button("Fix Sign-in…") {
+                Task { await mounts.reauthorize(drive, oauth: oauth) }
+            }
+        }
+        if runtime.phase.isFailure {
+            Button("Show Error Log") { tool = .log }
+        }
+        Divider()
+        if runtime.phase == .mounted {
+            Button("Force Unmount…", role: .destructive) { confirmForceEject = true }
+                .disabled(runtime.batchUploadInProgress)
+        } else {
+            Button("Remove Drive…", role: .destructive) { confirmRemoval = true }
+                .disabled(runtime.phase.isBusy)
+        }
+    }
+
     @ViewBuilder
     private var control: some View {
-        if runtime.phase.isBusy {
+        switch runtime.phase {
+        case .mounted:
+            Button("Open") { mounts.openInFinder(drive) }
+                .accessibilityLabel("Open \(drive.name) in Finder")
+                .help("Open in Finder")
+            if runtime.waitingToEject {
+                Button("Cancel Eject") { mounts.cancelEject(drive) }
+                    .accessibilityLabel("Cancel scheduled eject for \(drive.name)")
+            } else {
+                iconButton("Eject After Uploads", icon: "eject") { mounts.requestEject(drive) }
+            }
+        case .mounting, .unmounting:
             ProgressView()
-                .controlSize(.small)
-        } else {
-            Toggle("", isOn: Binding(
-                get: { runtime.phase == .mounted },
-                set: { _ in mounts.toggle(drive) }
-            ))
-            .toggleStyle(.switch)
-            .controlSize(.mini)
-            .labelsHidden()
+                .frame(width: 24, height: 24)
+                .accessibilityHidden(true)
+        case .unmounted, .failed:
+            let action = runtime.phase.isFailure ? "Retry Mounting" : "Mount"
+            Button(runtime.phase.isFailure ? "Retry" : "Mount") { mounts.toggle(drive) }
+                .accessibilityLabel("\(action): \(drive.name)")
         }
+    }
+
+    private func iconButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .labelStyle(.iconOnly)
+                .font(.system(size: 13))
+                .frame(width: 26, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("\(title): \(drive.name)")
+        .help(title)
     }
 }

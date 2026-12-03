@@ -52,7 +52,7 @@ Think Mountain Duck or CloudMounter, but open source, native, and kext-less.
 ## Highlights
 
 - Native macOS 13+ SwiftUI menu bar app, no Dock icon (`LSUIElement`).
-- One-click mount/unmount toggles, "Open in Finder", "Eject All",
+- One-click mount, "Open in Finder", safe per-drive eject, "Eject All",
   per-drive force unmount and rclone log viewer on failure.
 - Guided connection wizard: browser OAuth sign-in for Google Drive,
   OneDrive, and Dropbox; credential forms for S3 and SFTP. No terminal
@@ -114,7 +114,7 @@ and works everywhere. Both produce the same binary.
 
 ### Local tools
 
-Right-click a mounted drive in the menu bar to open **Upload Queue**, schedule **Eject After Uploads**, refresh one folder, manage favorites, or **Compare Uploaded Files**. **Edit Mount Options** also works while disconnected. When the drive is mounted, applying changes waits for write-back, ejects, saves the options, and remounts the same connection.
+Open the **…** menu or right-click a mounted drive to open **Upload Queue**, schedule **Eject After Uploads**, refresh one folder, manage favorites, or **Compare Uploaded Files**. A drive with uploads or cache errors also shows a shortcut to its queue. **Edit Mount Options** works while disconnected. When the drive is mounted, applying changes waits for write-back, ejects, saves the options, and remounts the same connection.
 
 Batch comparison checks relative file names and byte sizes against the server. **Upload Missing** skips existing remote files and reruns the comparison. Save logs from the failure panel for troubleshooting.
 
@@ -166,9 +166,8 @@ metadata used by `make app` lives in `Packaging/Info.plist`.
    `/Volumes` asks for your Mac password once (macOS keeps `/Volumes`
    root-owned); OpenMount remembers the created directory so it never
    asks again for that drive.
-4. Toggle drives on and off from the menu bar. Right-click the icon for
-   the quit menu; right-click a drive row for force unmount, error logs,
-   and removal.
+4. Mount and eject drives from the menu bar. Open a drive's **…** menu or
+   right-click its row for force unmount, error logs, and removal.
 
 ### What happens in the background
 

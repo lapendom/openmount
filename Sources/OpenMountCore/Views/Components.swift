@@ -16,7 +16,7 @@ struct StatusDot: View {
 
     private var color: Color {
         switch phase {
-        case .mounted: return .green
+        case .mounted: return Color(nsColor: .systemGreen)
         case .mounting, .unmounting: return .orange
         case .unmounted: return Color.secondary.opacity(0.45)
         case .failed: return .red
@@ -44,51 +44,51 @@ struct DriveStatusText: View {
         VStack(alignment: .leading, spacing: 1) {
             switch runtime.phase {
             case .mounted:
-                HStack(spacing: 4) {
-                    Text("Mounted")
-                    if let backend = runtime.backend {
-                        Text("· \(backend == .fuse ? "FUSE" : "NFS")")
-                    }
-                    if runtime.isExternal {
-                        Text("· external")
+                if runtime.waitingToEject {
+                    Label("Waiting to eject…", systemImage: "clock")
+                        .accessibilityLabel("Mounted. Waiting to eject.")
+                } else {
+                    HStack(spacing: 5) {
+                        StatusDot(phase: .mounted)
+                            .accessibilityHidden(true)
+                        Text("Mounted")
+                        if let backend = runtime.backend {
+                            Text("· \(backend == .fuse ? "FUSE" : "NFS")")
+                        }
+                        if runtime.isExternal {
+                            Text("· external")
+                        }
                     }
                 }
-                .font(.caption)
-                .foregroundColor(.green)
             case .mounting:
-                Label(runtime.mountProgress.rawValue, systemImage: "arrow.triangle.2.circlepath")
-                    .font(.caption).foregroundColor(.orange)
+                Text(runtime.mountProgress.rawValue)
             case .unmounting:
-                Label("Unmounting ...", systemImage: "arrow.triangle.2.circlepath")
-                    .font(.caption).foregroundColor(.orange)
+                Text("Ejecting…")
             case .unmounted:
                 Text("Unmounted")
-                    .font(.caption).foregroundColor(.secondary)
             case .failed(let message):
-                Text("Error: \(message)")
-                    .font(.caption).foregroundColor(.red)
-                    .lineLimit(2)
-                    .truncationMode(.tail)
-            }
-            if runtime.phase == .mounted, let status = runtime.uploadStatus {
-                Label("\(status.queued) waiting · \(status.active) uploading · \(status.errors) cache errors", systemImage: "arrow.up.circle")
-                    .font(.caption2)
-                    .foregroundColor(status.errors > 0 || status.outOfSpace ? .orange : .secondary)
+                warning("Mount failed: \(message)", tint: .red)
             }
             if runtime.batchUploadInProgress {
-                Text("Uploading missing files…").font(.caption2).foregroundColor(.secondary)
-            }
-            if runtime.waitingToEject && runtime.phase == .mounted {
-                Text("Will eject after uploads finish").font(.caption2).foregroundColor(.orange)
+                Text("Uploading missing files…")
             }
             if runtime.phase == .mounted, let warning = runtime.lastError {
-                Text(warning)
-                    .font(.caption2)
-                    .foregroundColor(.orange)
-                    .lineLimit(2)
-                    .truncationMode(.tail)
+                self.warning(warning, tint: .orange)
             }
         }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+
+    private func warning(_ message: String, tint: Color) -> some View {
+        Label {
+            Text(message).foregroundStyle(.primary)
+        } icon: {
+            Image(systemName: "exclamationmark.circle.fill").foregroundStyle(tint)
+                .accessibilityHidden(true)
+        }
+        .lineLimit(2)
+        .help(message)
     }
 }
 

@@ -100,42 +100,45 @@ struct UploadQueueSheet: View {
     @ViewState private var loaded = false
     @ViewState private var error: String?
 
+    private var runtime: DriveRuntime { mounts.runtime(for: drive.id) }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Upload Queue — \(drive.name)").font(.headline)
-            if let error {
-                Text(error).foregroundColor(.orange)
-            } else if !loaded {
-                ProgressView()
-            } else if items.isEmpty {
-                Text("No files in the write-back queue.")
-            } else {
-                List(items) { item in
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(item.name).textSelection(.enabled)
-                        let state = item.uploading ? "Uploading" : (item.tries > 0 ? "Waiting to retry" : "Waiting")
-                        Text("\(state) · \(SizeFormatter.string(fromBytes: item.size))")
-                            .font(.caption).foregroundColor(.secondary)
-                        if let reason = mounts.uploadError(for: item.name, drive: drive) {
-                            Text(reason).font(.caption).foregroundColor(.orange).textSelection(.enabled)
-                        }
-                    }
+        VStack(alignment: .leading, spacing: 14) {
+            Label {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Upload Queue").font(.headline)
+                    Text(drive.name).font(.callout).foregroundStyle(.secondary)
                 }
+            } icon: {
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.system(size: 28))
+                    .foregroundStyle(Color.accentColor)
             }
-            Spacer(minLength: 0)
+            if let status = runtime.uploadStatus, status.outOfSpace || status.errors > 0 {
+                Label(
+                    status.outOfSpace ? "Cache disk full" : "\(status.errors) cache errors",
+                    systemImage: "exclamationmark.triangle"
+                )
+                .font(.callout)
+            }
+            queueContent
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            Divider()
             HStack {
-                if mounts.runtime(for: drive.id).waitingToEject {
-                    Button("Cancel Eject") { mounts.cancelEject(drive) }
+                if runtime.waitingToEject {
+                    Button("Cancel Scheduled Eject") { mounts.cancelEject(drive) }
                 } else {
                     Button("Eject After Uploads") { mounts.requestEject(drive) }
-                        .disabled(mounts.phase(for: drive.id) != .mounted)
+                        .disabled(runtime.phase != .mounted)
                 }
                 Spacer()
                 Button("Close") { dismiss() }.keyboardShortcut(.defaultAction)
             }
         }
         .padding(18)
-        .frame(width: 540, height: 360)
+        .frame(width: 500)
         .task {
             while !Task.isCancelled {
                 do {
@@ -147,6 +150,42 @@ struct UploadQueueSheet: View {
                 }
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var queueContent: some View {
+        if let error {
+            Label(error, systemImage: "exclamationmark.triangle")
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .padding(14)
+        } else if !loaded {
+            ProgressView("Loading uploads…")
+                .padding(14)
+        } else if items.isEmpty {
+            Label("No files in the write-back queue", systemImage: "tray")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .padding(14)
+        } else {
+            List(items) { item in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.name).textSelection(.enabled)
+                    let state = item.uploading ? "Uploading" : (item.tries > 0 ? "Waiting to retry" : "Waiting")
+                    Text("\(state) · \(SizeFormatter.string(fromBytes: item.size))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if let reason = mounts.uploadError(for: item.name, drive: drive) {
+                        Text(reason).font(.caption).textSelection(.enabled)
+                    }
+                }
+                .padding(.vertical, 3)
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .frame(height: 208)
         }
     }
 }
