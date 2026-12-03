@@ -16,35 +16,42 @@ struct OnboardingView: View {
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 16) {
                     header
                     rcloneSection
                     fuseSection
-                    macFuseSection
+                    if dependencies.macFuseState.isOK {
+                        macFuseSection
+                    }
                 }
                 .padding(20)
             }
             Divider()
             HStack {
                 Spacer()
-                Button("Skip for now") { dismiss() }
+                if !dependencies.rcloneState.isOK {
+                    Button("Skip for now") { dismiss() }
+                }
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(!dependencies.rcloneState.isOK)
                 }
             .padding(16)
         }
-        .frame(minWidth: 560, minHeight: 520)
+        .frame(width: 540, height: 430)
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Welcome to OpenMount")
-                .font(.title2.weight(.bold))
-            Text("Mount Google Drive, OneDrive, Dropbox, S3 and SFTP as native volumes - powered by rclone, streaming on demand, nothing synced to your whole disk.")
-                .font(.callout)
-                .foregroundColor(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+        HStack(alignment: .top, spacing: 14) {
+            AppIconView(size: 44)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Welcome to OpenMount")
+                    .font(.title2.weight(.bold))
+                Text("Mount Google Drive, OneDrive, Dropbox, S3, and SFTP as native volumes — powered by rclone, streaming on demand.")
+                    .font(.callout)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
@@ -52,7 +59,7 @@ struct OnboardingView: View {
 
     private var rcloneSection: some View {
         GroupBox {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Image(systemName: "terminal")
                         .font(.title3)
@@ -64,9 +71,10 @@ struct OnboardingView: View {
 
                 switch dependencies.rcloneState {
                 case .ok(let path, let version):
-                    Label("Installed - rclone \(version.isEmpty ? "" : "v\(version)") at \(path)", systemImage: "checkmark.circle.fill")
-                        .foregroundColor(.green)
+                    Text("\(version.isEmpty ? "rclone" : "rclone v\(version)") · \(path)")
                         .font(.caption)
+                        .foregroundColor(.secondary)
+                        .textSelection(.enabled)
                 case .installing(let step):
                     HStack {
                         ProgressView().controlSize(.small)
@@ -77,16 +85,18 @@ struct OnboardingView: View {
                         .foregroundColor(.red)
                         .font(.caption)
                 case .missing:
-                    Text("rclone is the battle-tested open-source engine behind every mount. OpenMount installs it into its own Application Support folder (no system changes).")
+                    Text("rclone powers every mount. OpenMount can install it into its own Application Support folder without modifying your system.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 case .checking:
-                    ProgressView().controlSize(.small)
+                    Text("Checking for installed rclone…")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
 
-                if rcloneError != nil {
-                    Label(rcloneError ?? "", systemImage: "exclamationmark.triangle")
+                if let rcloneError {
+                    Label(rcloneError, systemImage: "exclamationmark.triangle")
                         .foregroundColor(.orange)
                         .font(.caption)
                 }
@@ -94,17 +104,18 @@ struct OnboardingView: View {
                 if rcloneWorking {
                     HStack {
                         ProgressView().controlSize(.small)
-                        Text("Working ...").font(.caption).foregroundColor(.secondary)
+                        Text("Working…").font(.caption).foregroundColor(.secondary)
                     }
-                } else {
+                } else if !dependencies.rcloneState.isOK {
                     HStack(spacing: 12) {
                         Button("Install with Homebrew") {
                             runRcloneInstall { try await dependencies.installRcloneViaHomebrew() }
                         }
+                        .disabled(!DependencyManager.isHomebrewInstalled)
+                        .help(DependencyManager.isHomebrewInstalled ? "Install rclone via Homebrew" : "Homebrew is not installed on this Mac")
                         Button("Download (no Homebrew needed)") {
                             runRcloneInstall { try await dependencies.installRcloneViaDownload() }
                         }
-                        .disabled(dependencies.rcloneState.isOK)
                     }
                 }
             }
@@ -115,7 +126,7 @@ struct OnboardingView: View {
 
     private var fuseSection: some View {
         GroupBox {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Image(systemName: "externaldrive")
                         .font(.title3)
@@ -124,13 +135,13 @@ struct OnboardingView: View {
                     Spacer()
                     stateBadge(dependencies.fuseTState)
                 }
-                Text("Optional: OpenMount's default NFS engine needs no FUSE, no kernel extensions, and no Recovery-Mode changes. FUSE-T only matters if you prefer drives that appear as local disks instead of network volumes.")
+                Text("Optional: OpenMount's default NFS engine needs no FUSE or kernel extensions. Install FUSE-T only if you prefer drives to appear as local disks instead of network volumes.")
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                if fuseError != nil {
-                    Label(fuseError ?? "", systemImage: "exclamationmark.triangle")
+                if let fuseError {
+                    Label(fuseError, systemImage: "exclamationmark.triangle")
                         .foregroundColor(.orange)
                         .font(.caption)
                 }
@@ -138,9 +149,9 @@ struct OnboardingView: View {
                 if fuseWorking {
                     HStack {
                         ProgressView().controlSize(.small)
-                        Text("Working ...").font(.caption).foregroundColor(.secondary)
+                        Text("Working…").font(.caption).foregroundColor(.secondary)
                     }
-                } else {
+                } else if !dependencies.fuseTState.isOK {
                     HStack {
                         Button("Install FUSE-T") {
                             fuseWorking = true
@@ -154,7 +165,6 @@ struct OnboardingView: View {
                                 fuseWorking = false
                             }
                         }
-                        .disabled(dependencies.fuseTState.isOK)
                     }
                 }
             }

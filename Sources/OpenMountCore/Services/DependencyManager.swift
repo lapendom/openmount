@@ -79,6 +79,10 @@ final class DependencyManager: ObservableObject {
         return nil
     }
 
+    var isUsingManagedRclone: Bool {
+        rcloneURL?.deletingLastPathComponent() == managedBinDirectory
+    }
+
     var anyFuseAvailable: Bool {
         fuseTState.isOK || macFuseState.isOK
     }
@@ -137,6 +141,10 @@ final class DependencyManager: ObservableObject {
             || FileManager.default.fileExists(atPath: "/usr/local/lib/libfuse.2.dylib")
     }
 
+    static var isHomebrewInstalled: Bool {
+        locateBrew() != nil
+    }
+
     static func locateBrew() -> URL? {
         for path in ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"] {
             if FileManager.default.isExecutableFile(atPath: path) {
@@ -191,7 +199,7 @@ final class DependencyManager: ObservableObject {
             let binaryURL = try await Self.extractRcloneBinary(zipData: data, into: managedBinDirectory)
             // The copy we run is our own local download; clearing the
             // quarantine flag keeps Gatekeeper from blocking the CLI.
-            try? await Shell.run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", binaryURL.path], timeout: 15)
+            _ = try? await Shell.run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", binaryURL.path], timeout: 15)
             await refresh()
         } catch {
             setRcloneFailed(error)
@@ -200,7 +208,7 @@ final class DependencyManager: ObservableObject {
     }
 
     func updateManagedRclone() async throws {
-        guard let url = rcloneURL, url.deletingLastPathComponent() == managedBinDirectory else {
+        guard isUsingManagedRclone, let url = rcloneURL else {
             throw DependencyError.notManagedBinary
         }
         setRcloneInstalling("Running rclone selfupdate ...")
@@ -218,7 +226,10 @@ final class DependencyManager: ObservableObject {
 
     static func latestRcloneVersion() async throws -> String {
         let url = URL(string: "https://downloads.rclone.org/version.txt")!
-        let (data, _) = try await URLSession.shared.data(from: url)
+        let (data, response) = try await URLSession.shared.data(from: url)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw DependencyError.downloadFailed("HTTP error checking latest rclone version")
+        }
         let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.hasPrefix("rclone v") else {
             throw DependencyError.downloadFailed("unexpected version response: \(text)")
@@ -228,7 +239,10 @@ final class DependencyManager: ObservableObject {
 
     private static func expectedMD5(base: String, file: String) async throws -> String? {
         let url = URL(string: "\(base)/MD5SUMS")!
-        let (data, _) = try await URLSession.shared.data(from: url)
+        let (data, response) = try await URLSession.shared.data(from: url)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw DependencyError.downloadFailed("HTTP error fetching MD5SUMS")
+        }
         let text = String(decoding: data, as: UTF8.self)
         for line in text.split(separator: "\n") {
             let parts = line.split(separator: " ", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
@@ -290,10 +304,10 @@ final class DependencyManager: ObservableObject {
             let temp = FileManager.default.temporaryDirectory
                 .appendingPathComponent(pkgURL.lastPathComponent)
             try data.write(to: temp)
+            defer { try? FileManager.default.removeItem(at: temp) }
 
             setFuseTInstalling("Installing FUSE-T (enter your Mac password) ...")
             try await PrivilegedRunner.run("installer -pkg \(PrivilegedRunner.shEscaped(temp.path)) -target /")
-            try? FileManager.default.removeItem(at: temp)
             await refresh()
         } catch {
             fuseTState = .failed(error.localizedDescription)
@@ -305,7 +319,10 @@ final class DependencyManager: ObservableObject {
         var request = URLRequest(url: URL(string: "https://api.github.com/repos/macos-fuse-t/fuse-t/releases/latest")!)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.timeoutInterval = 30
-        let (data, _) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw DependencyError.downloadFailed("HTTP error checking latest FUSE-T release")
+        }
         struct Release: Decodable {
             struct Asset: Decodable {
                 let name: String

@@ -56,7 +56,7 @@ final class ConfigStoreTests {
         // Simulates a v1 config written by a future version with new keys.
         let json = """
         {
-          "version": 1,
+          "version": 2,
           "drives": [
             {
               "id": "11111111-2222-3333-4444-555555555555",
@@ -81,6 +81,9 @@ final class ConfigStoreTests {
         #expect(store.drives.first?.backend == .auto)
         #expect(store.drives.first?.vfs.cacheMode == .full)
         #expect(!store.settings.unmountAllOnQuit)
+        // Loading must not immediately rewrite config.json and drop future fields.
+        let reloadedText = try String(contentsOf: fileURL, encoding: .utf8)
+        #expect(reloadedText.contains("someFutureKey"))
     }
 
     @Test func uniqueRemoteNameDisambiguates() {

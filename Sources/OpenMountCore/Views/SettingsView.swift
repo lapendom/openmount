@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 /// Settings window: general behavior, binary management, VFS cache, about.
 struct SettingsView: View {
@@ -97,6 +98,7 @@ struct BinariesSettingsTab: View {
     @ViewState private var customPath: String = ""
     @ViewState private var working = false
     @ViewState private var message: String?
+    @ViewState private var messageIsError = false
 
     var body: some View {
         Form {
@@ -108,7 +110,7 @@ struct BinariesSettingsTab: View {
                             .foregroundColor(.green)
                     }
                     LabeledContent("Path") { Text(path).font(.caption).textSelection(.enabled) }
-                    if isManaged(path) {
+                    if dependencies.isUsingManagedRclone {
                         Button("Check for rclone updates") { updateRclone() }
                             .disabled(working)
                     }
@@ -119,6 +121,7 @@ struct BinariesSettingsTab: View {
                     }
                     HStack {
                         Button("Install with Homebrew") { install(with: dependencies.installRcloneViaHomebrew) }
+                            .disabled(!DependencyManager.isHomebrewInstalled)
                         Button("Download") { install(with: dependencies.installRcloneViaDownload) }
                     }
                     .disabled(working)
@@ -131,7 +134,7 @@ struct BinariesSettingsTab: View {
                 case .checking:
                     HStack {
                         ProgressView().controlSize(.small)
-                        Text("Checking ...")
+                        Text("Checking…")
                             .font(.caption).foregroundColor(.secondary)
                     }
                 }
@@ -146,11 +149,25 @@ struct BinariesSettingsTab: View {
             }
 
             Section {
-                TextField("/path/to/rclone", text: $customPath)
-                    .textFieldStyle(.roundedBorder)
-                Button("Use this path") {
-                    store.settings.preferredRclonePath = customPath.isEmpty ? nil : customPath
-                    Task { await dependencies.refresh(preferredRclonePath: customPath) }
+                HStack {
+                    TextField("/path/to/rclone", text: $customPath)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Browse…") { browseRclone() }
+                }
+                HStack {
+                    Button("Use this path") {
+                        let trimmed = customPath.trimmingCharacters(in: .whitespaces)
+                        customPath = trimmed
+                        store.settings.preferredRclonePath = trimmed.isEmpty ? nil : trimmed
+                        Task { await dependencies.refresh(preferredRclonePath: trimmed) }
+                    }
+                    if store.settings.preferredRclonePath != nil {
+                        Button("Clear") {
+                            customPath = ""
+                            store.settings.preferredRclonePath = nil
+                            Task { await dependencies.refresh(preferredRclonePath: nil) }
+                        }
+                    }
                 }
             } header: {
                 Text("Custom rclone location")
@@ -163,10 +180,12 @@ struct BinariesSettingsTab: View {
                 Text("FUSE backends (optional)")
             } footer: {
                 Text("The NFS engine works without either. FUSE-T install: \(DependencyManager.brewTapCommand)")
+                    .textSelection(.enabled)
             }
 
             if let message {
-                Label(message, systemImage: message.contains("fail") ? "xmark.circle" : "checkmark.circle")
+                Label(message, systemImage: messageIsError ? "xmark.circle" : "checkmark.circle")
+                    .foregroundColor(messageIsError ? .red : .green)
                     .font(.caption)
             }
         }
@@ -187,19 +206,31 @@ struct BinariesSettingsTab: View {
         }
     }
 
-    private var isManaged: (String) -> Bool {
-        { path in path.hasPrefix(dependencies.managedBinDirectory.path) }
+    private func browseRclone() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose rclone Binary"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            customPath = url.path
+            store.settings.preferredRclonePath = url.path
+            Task { await dependencies.refresh(preferredRclonePath: url.path) }
+        }
     }
 
     private func install(with operation: @escaping () async throws -> Void) {
         working = true
         message = nil
+        messageIsError = false
         Task {
             do {
                 try await operation()
                 message = "rclone installed."
+                messageIsError = false
             } catch {
                 message = error.localizedDescription
+                messageIsError = true
             }
             working = false
         }
@@ -208,12 +239,15 @@ struct BinariesSettingsTab: View {
     private func updateRclone() {
         working = true
         message = nil
+        messageIsError = false
         Task {
             do {
                 try await dependencies.updateManagedRclone()
                 message = "rclone updated."
+                messageIsError = false
             } catch {
                 message = error.localizedDescription
+                messageIsError = true
             }
             working = false
         }
@@ -238,11 +272,14 @@ struct CacheSettingsTab: View {
             Section {
                 ForEach(store.drives) { drive in
                     LabeledContent(drive.name) {
-                        if let bytes = mounts.runtime(for: drive.id).cacheBytes,
-                           mounts.phase(for: drive.id) == .mounted {
-                            Text(SizeFormatter.string(fromBytes: bytes))
+                        if mounts.phase(for: drive.id) == .mounted {
+                            if let bytes = mounts.runtime(for: drive.id).cacheBytes {
+                                Text(SizeFormatter.string(fromBytes: bytes))
+                            } else {
+                                Text("Measuring…").foregroundColor(.secondary)
+                            }
                         } else {
-                            Text("not mounted").foregroundColor(.secondary)
+                            Text("Not mounted").foregroundColor(.secondary)
                         }
                     }
                 }
@@ -255,6 +292,7 @@ struct CacheSettingsTab: View {
 
             Section {
                 Button("Open cache folder in Finder") {
+                    try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
                     NSWorkspace.shared.open(cacheDirectory)
                 }
                 Button("Clear all VFS caches", role: .destructive) {
@@ -329,27 +367,34 @@ struct CacheSettingsTab: View {
 // MARK: - About
 
 struct AboutSettingsTab: View {
+    @EnvironmentObject var rclone: RcloneService
+
     /// Bundle version (CFBundleShortVersionString); falls back for
     /// bundle-less dev runs.
     private var appVersion: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "dev"
+        let short = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "dev"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        return build.map { "\(short) (\($0))" } ?? short
     }
 
     var body: some View {
         Form {
             Section {
-                LabeledContent("OpenMount") { Text(appVersion) }
+                HStack(spacing: 12) {
+                    AppIconView(size: 48)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("OpenMount")
+                            .font(.headline)
+                        Text("Version \(appVersion)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 4)
                 LabeledContent("License") { Text("MIT") }
-                LabeledContent("Engine") { Text("rclone (MIT)") }
-            } header: {
-                Text("About")
-            }
-            Section {
-                Text("OpenMount is open source and delegates all cloud protocols to rclone. Mounts use the rclone NFS engine by default: kext-less, unprivileged, and zero-dependency. FUSE-T or macFUSE can be used instead for local-disk semantics.")
-                    .font(.callout)
-                    .fixedSize(horizontal: false, vertical: true)
-            } header: {
-                Text("How mounting works")
+                LabeledContent("Engine") {
+                    Text(rclone.binaryVersion.map { "rclone v\($0) (MIT)" } ?? "rclone (MIT)")
+                }
             }
             Section {
                 LabeledContent("rclone") { Link("rclone.org", destination: URL(string: "https://rclone.org")!) }

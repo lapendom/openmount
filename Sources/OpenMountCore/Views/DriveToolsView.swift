@@ -30,32 +30,108 @@ struct DriveOptionsSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Edit \(drive.name)").font(.headline)
-            Form {
+        VStack(alignment: .leading, spacing: 0) {
+            SheetHeader(title: "Mount Options", subtitle: drive.name, systemImage: "slider.horizontal.3")
+                .padding(20)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    mountOptions
+                    Divider()
+                    cacheOptions
+                    Divider()
+                    driveBehavior
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
+            }
+            .frame(height: 336)
+            .disabled(applying)
+            Divider()
+            footer
+        }
+        .frame(width: 496)
+        .interactiveDismissDisabled(applying)
+    }
+
+    private var willRemount: Bool {
+        mounts.phase(for: drive.id) == .mounted
+            && (draft.backend != drive.backend || draft.vfs != drive.vfs || draft.readOnly != drive.readOnly)
+    }
+
+    private var mountOptions: some View {
+        VStack(spacing: 6) {
+            LabeledRow("Mount engine") {
                 Picker("Mount engine", selection: $draft.backend) {
                     ForEach(MountBackend.allCases) { Text($0.displayName).tag($0) }
                 }
+                .labelsHidden()
+                .frame(width: 222, alignment: .trailing)
+            }
+            LabeledRow("Streaming preset") {
                 Picker("Streaming preset", selection: $draft.vfs.cacheMode) {
                     ForEach(VFSMode.allCases) { Text($0.displayName).tag($0) }
                 }
-                Stepper("Directory cache: \(draft.vfs.dirCacheTimeMinutes) min", value: $draft.vfs.dirCacheTimeMinutes, in: 1...1440)
-                Stepper("Write-back delay: \(draft.vfs.writeBackSeconds) s", value: $draft.vfs.writeBackSeconds, in: 0...600)
-                Stepper("Cache cap: \(draft.vfs.cacheMaxSizeGB ?? 5) GB", value: Binding(
-                    get: { draft.vfs.cacheMaxSizeGB ?? 5 },
-                    set: { draft.vfs.cacheMaxSizeGB = $0 }
-                ), in: 1...500)
-                Stepper("Cache age: \(draft.vfs.cacheMaxAgeHours ?? 24) h", value: Binding(
-                    get: { draft.vfs.cacheMaxAgeHours ?? 24 },
-                    set: { draft.vfs.cacheMaxAgeHours = $0 }
-                ), in: 1...720)
-                Toggle("Read-only mount", isOn: $draft.readOnly)
-                Toggle("Mount automatically when OpenMount starts", isOn: $draft.mountAtLogin)
-                Toggle("Skip com.apple.* extended attributes", isOn: $draft.vfs.ignoreAppleXattr)
+                .labelsHidden()
+                .frame(width: 222, alignment: .trailing)
             }
-            .disabled(applying)
+        }
+    }
+
+    private var cacheOptions: some View {
+        VStack(spacing: 3) {
+            cacheSetting("Directory cache", unit: "min", value: $draft.vfs.dirCacheTimeMinutes, in: 1...1440)
+            cacheSetting("Write-back delay", unit: "s", value: $draft.vfs.writeBackSeconds, in: 0...600)
+            cacheSetting("Cache limit", unit: "GB", value: Binding(
+                get: { draft.vfs.cacheMaxSizeGB ?? 5 },
+                set: { draft.vfs.cacheMaxSizeGB = $0 }
+            ), in: 1...500)
+            cacheSetting("Cache age", unit: "h", value: Binding(
+                get: { draft.vfs.cacheMaxAgeHours ?? 24 },
+                set: { draft.vfs.cacheMaxAgeHours = $0 }
+            ), in: 1...720)
+        }
+    }
+
+    private func cacheSetting(
+        _ title: String,
+        unit: String,
+        value: Binding<Int>,
+        in range: ClosedRange<Int>
+    ) -> some View {
+        let readout = "\(value.wrappedValue) \(unit)"
+        return LabeledRow(title) {
+            HStack(spacing: 10) {
+                Text(readout)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .accessibilityHidden(true)
+                Stepper(title, value: value, in: range)
+                    .labelsHidden()
+                    .accessibilityValue(readout)
+            }
+            .fixedSize()
+        }
+    }
+
+    private var driveBehavior: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle("Read-only mount", isOn: $draft.readOnly)
+            Toggle("Mount when OpenMount starts", isOn: $draft.mountAtLogin)
+            Toggle("Skip com.apple.* extended attributes", isOn: $draft.vfs.ignoreAppleXattr)
+        }
+        .toggleStyle(.checkbox)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 10) {
             if let error {
-                Text(error).font(.callout).foregroundColor(.red).textSelection(.enabled)
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.callout)
+                    .lineLimit(3)
+                    .textSelection(.enabled)
+                    .help(error)
             }
             HStack {
                 if applying { ProgressView().controlSize(.small) }
@@ -63,17 +139,17 @@ struct DriveOptionsSheet: View {
                 Button(applying ? "Cancel Wait" : "Cancel") {
                     if applying { mounts.cancelEject(drive) } else { dismiss() }
                 }
+                .keyboardShortcut(.cancelAction)
                 .disabled(applying && mounts.phase(for: drive.id) != .mounted)
-                Button(mounts.phase(for: drive.id) == .mounted ? "Apply After Uploads" : "Save") {
+                Button(willRemount ? "Apply After Uploads" : "Save") {
                     Task { await apply() }
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(applying || draft == drive || mounts.phase(for: drive.id).isBusy)
             }
         }
-        .padding(20)
-        .frame(width: 440)
-        .interactiveDismissDisabled(applying)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
     }
 
     private func apply() async {
@@ -104,22 +180,15 @@ struct UploadQueueSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Label {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Upload Queue").font(.headline)
-                    Text(drive.name).font(.callout).foregroundStyle(.secondary)
-                }
-            } icon: {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 28))
-                    .foregroundStyle(Color.accentColor)
-            }
+            SheetHeader(title: "Upload Queue", subtitle: drive.name, systemImage: "arrow.up.circle.fill")
             if let status = runtime.uploadStatus, status.outOfSpace || status.errors > 0 {
-                Label(
-                    status.outOfSpace ? "Cache disk full" : "\(status.errors) cache errors",
-                    systemImage: "exclamationmark.triangle"
-                )
-                .font(.callout)
+                let alertText = [
+                    status.outOfSpace ? "Cache disk full" : nil,
+                    status.errors > 0 ? "\(status.errors) cache errors" : nil,
+                ].compactMap { $0 }.joined(separator: " · ")
+                Label(alertText, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                    .font(.callout)
             }
             queueContent
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -139,7 +208,13 @@ struct UploadQueueSheet: View {
         }
         .padding(18)
         .frame(width: 500)
-        .task {
+        .task(id: runtime.phase) {
+            guard runtime.phase == .mounted else {
+                items = []
+                loaded = true
+                error = runtime.phase == .unmounted ? "Drive is not mounted." : nil
+                return
+            }
             while !Task.isCancelled {
                 do {
                     items = try await mounts.uploadQueue(for: drive)
@@ -201,7 +276,9 @@ struct BatchAuditSheet: View {
     @ViewState private var audit: BatchAudit?
     @ViewState private var error: String?
     @ViewState private var working = false
+    @ViewState private var activeTask: Task<Void, Never>?
     @ViewState private var confirmUpload = false
+    @ViewState private var uploadConfirmation: UUID?
 
     private var remoteTarget: String? {
         guard let remoteFolder else { return nil }
@@ -211,38 +288,78 @@ struct BatchAuditSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Compare Uploaded Files — \(drive.name)").font(.headline)
+            SheetHeader(
+                title: "Compare Uploaded Files",
+                subtitle: drive.name,
+                systemImage: "arrow.triangle.2.circlepath.doc.on.clipboard"
+            )
+            .padding(.bottom, 2)
             LabeledRow("Local original folder") {
-                Button(local?.path ?? "Choose…", action: chooseLocal).lineLimit(1)
+                Button(action: chooseLocal) {
+                    Text(local?.path ?? "Choose…")
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .frame(maxWidth: 310, alignment: .trailing)
+                .help(local?.path ?? "Choose local folder")
+                .disabled(working)
             }
             LabeledRow("Folder on \(drive.name)") {
-                Button(remoteFolder.map { $0.isEmpty ? "/" : $0 } ?? "Choose…", action: chooseRemote)
-                    .lineLimit(1)
+                Button(action: chooseRemote) {
+                    Text(remoteFolder.map { $0.isEmpty ? "/" : $0 } ?? "Choose…")
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .frame(maxWidth: 310, alignment: .trailing)
+                .help(remoteFolder.map { $0.isEmpty ? "/" : $0 } ?? "Choose remote folder")
+                .disabled(working)
             }
-            Text("Compares relative file names and sizes. Remote-only files are left in place.")
+            Text("Compares relative file names and byte sizes. Remote-only files are left untouched.")
                 .font(.caption).foregroundColor(.secondary)
             if let error {
-                Text(error).foregroundColor(.red).textSelection(.enabled)
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.callout)
+                    .foregroundStyle(.red)
+                    .textSelection(.enabled)
             }
             if let audit {
                 Text("\(audit.matchingCount)/\(audit.localCount) size matches · \(audit.missing.count) missing · \(audit.mismatched.count) size differences")
                     .font(.callout.weight(.medium))
-                List {
-                    Section("Missing on server") {
-                        ForEach(audit.missing, id: \.path) { Text($0.path).textSelection(.enabled) }
+                if audit.missing.isEmpty && audit.mismatched.isEmpty {
+                    Label("All \(audit.localCount) files match the server.", systemImage: "checkmark.circle.fill")
+                        .font(.callout)
+                        .foregroundStyle(.green)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                        .background(Color.green.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                } else {
+                    List {
+                        if !audit.missing.isEmpty {
+                            Section("Missing on server (\(audit.missing.count))") {
+                                ForEach(audit.missing, id: \.path) { Text($0.path).textSelection(.enabled) }
+                            }
+                        }
+                        if !audit.mismatched.isEmpty {
+                            Section("Size differs or name is ambiguous (\(audit.mismatched.count))") {
+                                ForEach(audit.mismatched, id: \.path) { Text($0.path).textSelection(.enabled) }
+                            }
+                        }
                     }
-                    Section("Size differs or name is ambiguous") {
-                        ForEach(audit.mismatched, id: \.path) { Text($0.path).textSelection(.enabled) }
-                    }
+                    .listStyle(.inset)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
                 }
             }
             Spacer(minLength: 0)
+            Divider()
             HStack {
-                if working { ProgressView().controlSize(.small) }
-                Button("Compare") { Task { await run(upload: false) } }
+                if working {
+                    ProgressView().controlSize(.small)
+                    Button("Cancel") { cancelWork() }
+                }
+                Button("Compare") { startRun() }
                     .disabled(working || local == nil || remoteTarget == nil)
                 if !drive.readOnly {
-                    Button("Upload Missing…") { confirmUpload = true }
+                    Button("Upload Missing…") { prepareUpload() }
                         .disabled(working || audit?.missing.isEmpty != false)
                 }
                 Spacer()
@@ -250,11 +367,22 @@ struct BatchAuditSheet: View {
             }
         }
         .padding(18)
-        .frame(width: 560, height: 450)
+        .frame(width: 560, height: 460)
         .interactiveDismissDisabled(working)
-        .confirmationDialog("Upload missing files to \(drive.name)?", isPresented: $confirmUpload, titleVisibility: .visible) {
-            Button("Upload \(audit?.missing.count ?? 0) Missing Files") { Task { await run(upload: true) } }
-        } message: {
+        .onDisappear { activeTask?.cancel() }
+        .confirmationDialog(
+            "Upload missing files to \(drive.name)?",
+            isPresented: $confirmUpload,
+            titleVisibility: .visible,
+            presenting: uploadConfirmation
+        ) { confirmation in
+            Button("Upload \(audit?.missing.count ?? 0) Missing Files") {
+                startRun(confirmation: confirmation)
+            }
+            Button("Cancel", role: .cancel) {
+                if uploadConfirmation == confirmation { uploadConfirmation = nil }
+            }
+        } message: { _ in
             Text("Any files already on the server will be skipped. The comparison will run again when the upload finishes.")
         }
     }
@@ -267,6 +395,7 @@ struct BatchAuditSheet: View {
         }
         local = folder
         audit = nil
+        uploadConfirmation = nil
         error = nil
     }
 
@@ -279,24 +408,57 @@ struct BatchAuditSheet: View {
         }
         remoteFolder = path
         audit = nil
+        uploadConfirmation = nil
         error = nil
     }
 
-    private func run(upload: Bool) async {
+    private func prepareUpload() {
+        guard !working, !confirmUpload, audit?.missing.isEmpty == false else { return }
+        uploadConfirmation = UUID()
+        confirmUpload = true
+    }
+
+    private func startRun(confirmation: UUID? = nil) {
         guard !working, let local, let remoteTarget else { return }
+        let files: [BatchFile]?
+        if let confirmation {
+            guard uploadConfirmation == confirmation, let missing = audit?.missing, !missing.isEmpty else { return }
+            files = missing
+        } else {
+            files = nil
+        }
+
+        // Consume this confirmation before starting the asynchronous operation.
+        uploadConfirmation = nil
+        audit = nil
         working = true
         error = nil
-        defer { working = false }
+        activeTask = Task { await run(local: local, remoteTarget: remoteTarget, files: files) }
+    }
+
+    private func cancelWork() {
+        activeTask?.cancel()
+    }
+
+    private func run(local: URL, remoteTarget: String, files: [BatchFile]?) async {
+        defer {
+            working = false
+            activeTask = nil
+        }
         do {
-            if upload, let audit {
-                try await mounts.uploadMissing(audit.missing, from: local, to: remoteTarget, on: drive)
+            if let files {
+                try await mounts.uploadMissing(files, from: local, to: remoteTarget, on: drive)
                 if let path = remoteFolder, let folder = drive.folderURL(relativePath: path) {
                     try? await mounts.refreshFolder(folder, on: drive)
                 }
             }
             audit = try await rclone.auditBatch(local: local, remote: remoteTarget)
+        } catch is CancellationError {
+            // Cancelled by user.
         } catch {
-            self.error = error.localizedDescription
+            self.error = files == nil
+                ? error.localizedDescription
+                : "\(error.localizedDescription)\nCompare again before retrying."
         }
     }
 }

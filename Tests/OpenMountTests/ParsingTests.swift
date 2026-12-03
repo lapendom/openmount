@@ -327,4 +327,41 @@ struct ParsingTests {
         // Empty values are as bad as missing ones.
         #expect(AccountIdentityResolver.parseOneDriveDrive(from: Data(#"{"id":"","driveType":"personal"}"#.utf8)) == nil)
     }
+
+    // MARK: Adopted session selection
+
+    @Test func selectAdoptedSessionPrefersSessionPIDWhenMultipleRcloneProcessesMatch() {
+        let creds = RCCredentials(user: "u", password: "p")
+        let session = MountManager.MountSession(pid: 58857, port: 59107, credentials: creds)
+        let adopted = MountManager.selectAdoptedSession(pids: [45129, 58857], session: session)
+        #expect(adopted?.pid == 58857)
+        #expect(adopted?.session == session)
+    }
+
+    @Test func selectAdoptedSessionFallsBackToLatestPIDWithoutValidSession() {
+        let creds = RCCredentials(user: "u", password: "p")
+        let staleSession = MountManager.MountSession(pid: 99999, port: 59107, credentials: creds)
+        let adopted = MountManager.selectAdoptedSession(pids: [45129, 58857], session: staleSession)
+        #expect(adopted?.pid == 58857)
+        #expect(adopted?.session == nil)
+        #expect(MountManager.selectAdoptedSession(pids: [], session: staleSession) == nil)
+    }
+
+    // MARK: Single-instance version matching
+
+    @MainActor
+    @Test func singleInstanceMatchingRequiresSameVersionAndBuild() {
+        let v020b7 = AppVersionIdentity(shortVersion: "0.2.0", buildVersion: "7")
+        let v020b6 = AppVersionIdentity(shortVersion: "0.2.0", buildVersion: "6")
+        let v030b7 = AppVersionIdentity(shortVersion: "0.3.0", buildVersion: "7")
+        let recorded = RunningInstanceRecord(pid: 1234, identity: v020b6)
+
+        #expect(SingleInstanceCoordinator.matches(current: v020b7, candidatePID: 5678, candidateBundleIdentity: v020b7, recorded: nil))
+        #expect(!SingleInstanceCoordinator.matches(current: v020b7, candidatePID: 5678, candidateBundleIdentity: v020b6, recorded: nil))
+        #expect(!SingleInstanceCoordinator.matches(current: v020b7, candidatePID: 5678, candidateBundleIdentity: v030b7, recorded: nil))
+        // Recorded in-memory identity wins even if the on-disk bundle was replaced.
+        #expect(!SingleInstanceCoordinator.matches(current: v020b7, candidatePID: 1234, candidateBundleIdentity: v020b7, recorded: recorded))
+        #expect(SingleInstanceCoordinator.matches(current: v020b6, candidatePID: 1234, candidateBundleIdentity: v020b7, recorded: recorded))
+        #expect(AppVersionIdentity(infoDictionary: ["CFBundleShortVersionString": "0.2.0"]) == nil)
+    }
 }

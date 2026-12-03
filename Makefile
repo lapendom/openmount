@@ -26,6 +26,7 @@ app: build
 	cp "$(BINARY)" "$(BUNDLE)/Contents/MacOS/$(APP_NAME)"
 	cp Packaging/Info.plist "$(BUNDLE)/Contents/Info.plist"
 	cp Packaging/entitlements.plist "$(BUNDLE)/Contents/Resources/Entitlements.plist"
+	cp Packaging/OpenMount.icns "$(BUNDLE)/Contents/Resources/OpenMount.icns"
 	codesign --force --sign - --entitlements Packaging/entitlements.plist "$(BUNDLE)"
 	@echo "Built $(BUNDLE)"
 

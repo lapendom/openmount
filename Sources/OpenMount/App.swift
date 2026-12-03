@@ -50,10 +50,8 @@ final class AppModel {
             .store(in: &cancellables)
     }
 
-    /// Runs once at launch (and at login via the login item):
-    /// load config -> detect dependencies -> adopt surviving mounts ->
-    /// mount drives flagged for login.
-    func startup() async {
+    /// Load configuration, detect dependencies, and adopt surviving mounts.
+    func prepareMounts() async {
         store.load()
         await dependencies.refresh(preferredRclonePath: store.settings.preferredRclonePath)
         await rclone.updateBinary(dependencies.rcloneURL)
@@ -65,6 +63,9 @@ final class AppModel {
         }
         loginItem.refresh()
         await mounts.reconcileAtLaunch()
+    }
+
+    func mountAtStartup() async {
         await mounts.mountDrivesFlaggedForLogin()
         let driveCount = store.drives.count
         Log.app.info("OpenMount started (\(driveCount) drive(s) configured)")
@@ -111,17 +112,60 @@ struct OpenMountApp: App {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var terminatedAsDuplicate = false
+    private var showPopoverObserver: NSObjectProtocol?
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        if activateExistingMatchingInstanceIfRunning() {
+            terminatedAsDuplicate = true
+            NSApp.terminate(nil)
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        guard !terminatedAsDuplicate else { return }
+        if let bundleID = Bundle.main.bundleIdentifier,
+           let identity = AppVersionIdentity(infoDictionary: Bundle.main.infoDictionary) {
+            let pid = ProcessInfo.processInfo.processIdentifier
+            SingleInstanceCoordinator.saveRecord(
+                RunningInstanceRecord(pid: pid, identity: identity),
+                to: SingleInstanceCoordinator.instanceFileURL()
+            )
+            showPopoverObserver = DistributedNotificationCenter.default().addObserver(
+                forName: SingleInstanceCoordinator.showPopoverNotification,
+                object: SingleInstanceCoordinator.notificationObject(bundleIdentifier: bundleID, pid: pid),
+                queue: .main
+            ) { _ in
+                Task { @MainActor in
+                    AppModel.shared.menuBarController?.showPopover()
+                }
+            }
+        }
         // LSUIElement (bundled) / accessory policy (swift run dev mode):
         // menu bar presence without a Dock icon.
         NSApp.setActivationPolicy(.accessory)
         let model = AppModel.shared
         let host = NSHostingController(rootView: MenuBarView().openMountEnvironment(model))
         model.menuBarController = MenuBarController(mounts: model.mounts, popoverContent: host)
-        Task { await model.startup() }
+        let startup = Task { await model.prepareMounts() }
+        if Bundle.main.object(forInfoDictionaryKey: "NSServices") != nil {
+            NSApp.servicesProvider = FinderRefreshService(mounts: model.mounts, startup: startup)
+            NSUpdateDynamicServices()
+        }
+        Task {
+            await startup.value
+            await model.mountAtStartup()
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !terminatedAsDuplicate else { return false }
+        AppModel.shared.menuBarController?.showPopover()
+        return false
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !terminatedAsDuplicate else { return .terminateNow }
         let model = AppModel.shared
         guard model.store.settings.unmountAllOnQuit else { return .terminateNow }
         let anyMounted = model.store.drives.contains { model.mounts.phase(for: $0.id) == .mounted }
@@ -131,5 +175,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             sender.reply(toApplicationShouldTerminate: ejected)
         }
         return .terminateLater
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let showPopoverObserver {
+            DistributedNotificationCenter.default().removeObserver(showPopoverObserver)
+            self.showPopoverObserver = nil
+        }
+        guard !terminatedAsDuplicate else { return }
+        SingleInstanceCoordinator.removeRecordIfOwned(
+            pid: ProcessInfo.processInfo.processIdentifier,
+            at: SingleInstanceCoordinator.instanceFileURL()
+        )
+    }
+
+    private func activateExistingMatchingInstanceIfRunning() -> Bool {
+        guard let bundleID = Bundle.main.bundleIdentifier,
+              let myIdentity = AppVersionIdentity(infoDictionary: Bundle.main.infoDictionary) else {
+            return false
+        }
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        let recorded = SingleInstanceCoordinator.loadRecord(from: SingleInstanceCoordinator.instanceFileURL())
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+        for app in running where app.processIdentifier != myPID && !app.isTerminated {
+            let candidateIdentity = app.bundleURL.flatMap {
+                AppVersionIdentity(infoDictionary: Bundle(url: $0)?.infoDictionary)
+            }
+            guard SingleInstanceCoordinator.matches(
+                current: myIdentity,
+                candidatePID: app.processIdentifier,
+                candidateBundleIdentity: candidateIdentity,
+                recorded: recorded
+            ) else { continue }
+            DistributedNotificationCenter.default().postNotificationName(
+                SingleInstanceCoordinator.showPopoverNotification,
+                object: SingleInstanceCoordinator.notificationObject(
+                    bundleIdentifier: bundleID,
+                    pid: app.processIdentifier
+                ),
+                userInfo: nil,
+                deliverImmediately: true
+            )
+            app.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            return true
+        }
+        return false
     }
 }

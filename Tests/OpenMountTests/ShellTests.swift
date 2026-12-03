@@ -49,6 +49,23 @@ struct ShellTests {
         }
     }
 
+    @Test func taskCancellationKillsChildProcessPromptly() async throws {
+        let task = Task {
+            try await Shell.run("/bin/sleep", ["30"], timeout: 30)
+        }
+        try await Task.sleep(nanoseconds: 150_000_000)
+        let startedCancel = Date()
+        task.cancel()
+        do {
+            _ = try await task.value
+            Issue.record("expected CancellationError")
+        } catch is CancellationError {
+            #expect(Date().timeIntervalSince(startedCancel) < 3.0)
+        } catch {
+            Issue.record("wrong error type: \(error)")
+        }
+    }
+
     @Test func liveProcessStreamsLinesAndExits() async throws {
         let collected = LockedLines()
         let process = try LiveProcess(

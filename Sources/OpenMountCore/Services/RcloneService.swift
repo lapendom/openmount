@@ -518,8 +518,7 @@ final class RcloneService: ObservableObject {
             if !process.isRunning {
                 throw RcloneError.mountProcessDied(output: "")
             }
-            if await isMountedRaw(path) { return }
-            if await isMountedRaw(normalized) { return }
+            if await isMounted(path: path, normalized: normalized) { return }
             try await Task.sleep(nanoseconds: 400_000_000)
         }
         throw RcloneError.mountTimeout(path: path)
@@ -549,13 +548,11 @@ final class RcloneService: ObservableObject {
     }
 
     func isMounted(path: String) async -> Bool {
-        if await isMountedRaw(path) { return true }
-        if await isMountedRaw(Self.normalizeMountPath(path)) { return true }
-        return false
+        await isMounted(path: path, normalized: Self.normalizeMountPath(path))
     }
 
-    private func isMountedRaw(_ path: String) async -> Bool {
-        await mountTable().contains { $0.mountPoint == path }
+    private func isMounted(path: String, normalized: String) async -> Bool {
+        await mountTable().contains { $0.mountPoint == path || $0.mountPoint == normalized }
     }
 
     /// Resolves symlinks (/tmp -> /private/tmp) so mount table entries match.

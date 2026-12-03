@@ -61,11 +61,19 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         }
     }
 
+    func showPopover() {
+        NSApp.activate(ignoringOtherApps: true)
+        if !popover.isShown, let button = statusItem.button {
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        }
+        popover.contentViewController?.view.window?.makeKey()
+    }
+
     private func togglePopover() {
         if popover.isShown {
             popover.performClose(nil)
-        } else if let button = statusItem.button {
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        } else {
+            showPopover()
         }
     }
 
@@ -88,6 +96,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func showAbout() {
+        NSApp.activate(ignoringOtherApps: true)
         NSApp.orderFrontStandardAboutPanel(nil)
     }
 

@@ -34,7 +34,7 @@ struct MenuBarView: View {
                 dependencyProgress(step)
             case .missing:
                 notice("rclone is not installed.", icon: "exclamationmark.triangle")
-                Button("Get Started") { openWindow(id: "onboarding") }
+                Button("Get Started") { openAppWindow("onboarding") }
                     .padding(.bottom, 16)
             case .failed(let message):
                 notice("rclone: \(message)", icon: "exclamationmark.triangle")
@@ -45,14 +45,14 @@ struct MenuBarView: View {
         .frame(width: 384)
     }
 
+    private func openAppWindow(_ id: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        openWindow(id: id)
+    }
+
     private var header: some View {
         HStack(spacing: 10) {
-            Image(systemName: "externaldrive.fill")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 34, height: 34)
-                .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
-                .accessibilityHidden(true)
+            TransparentAppIconView(size: 34)
             VStack(alignment: .leading, spacing: 2) {
                 Text("OpenMount")
                     .font(.headline)
@@ -65,14 +65,14 @@ struct MenuBarView: View {
             Spacer()
             if !store.drives.isEmpty {
                 Button {
-                    openWindow(id: "add-connection")
+                    openAppWindow("add-connection")
                 } label: {
                     Label("Add Drive", systemImage: "plus")
                 }
                 .help("Add a cloud drive")
             }
             Button {
-                openWindow(id: "settings")
+                openAppWindow("settings")
             } label: {
                 Label("Settings", systemImage: "gearshape").labelStyle(.iconOnly)
             }
@@ -139,7 +139,7 @@ struct MenuBarView: View {
                 .accessibilityHidden(true)
             Text("No drives connected")
                 .font(.callout.weight(.medium))
-            Button("Add a Drive") { openWindow(id: "add-connection") }
+            Button("Add a Drive") { openAppWindow("add-connection") }
                 .buttonStyle(.borderedProminent)
         }
         .frame(maxWidth: .infinity)
@@ -148,17 +148,20 @@ struct MenuBarView: View {
 
     private var footer: some View {
         HStack {
-            Button {
-                Task { await mounts.ejectAll() }
-            } label: {
-                Label("Eject All", systemImage: "eject")
+            if !store.drives.isEmpty {
+                Button {
+                    Task { await mounts.ejectAll() }
+                } label: {
+                    Label("Eject All", systemImage: "eject")
+                }
+                .help("Eject all mounted drives after pending uploads finish")
+                .disabled(mountedCount == 0)
             }
-            .help("Eject all mounted drives after pending uploads finish")
-            .disabled(mountedCount == 0)
             Spacer()
-            Button("Quit OpenMount") {
+            Button("Quit") {
                 NSApp.terminate(nil)
             }
+            .help("Quit OpenMount")
         }
         .controlSize(.small)
         .buttonStyle(.bordered)
@@ -194,7 +197,11 @@ struct DriveRow: View {
     @ViewState private var confirmRemoval = false
 
     private var details: [String] {
-        var details = [drive.accountLabel, drive.sanitizedRemotePath.map { "Folder: \($0)" }].compactMap { $0 }
+        var details = [
+            drive.accountLabel,
+            drive.readOnly ? "Read-only" : nil,
+            drive.sanitizedRemotePath.map { "Folder: \($0)" },
+        ].compactMap { $0 }
         if runtime.phase == .mounted, store.settings.showCacheUsage, let cacheBytes = runtime.cacheBytes {
             details.append("Cache: \(SizeFormatter.string(fromBytes: cacheBytes))")
         }
@@ -219,17 +226,14 @@ struct DriveRow: View {
                             .accessibilityLabel("Encrypted")
                             .help("Encrypted with rclone crypt")
                     }
-                    if drive.readOnly {
-                        Text("Read-only")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize()
-                    }
                     Spacer(minLength: 8)
                     rowActions
                         .fixedSize()
                 }
-                DriveStatusText(runtime: runtime)
+                DriveStatusText(
+                    runtime: runtime,
+                    onDismissWarning: { mounts.clearWarning(for: drive.id) }
+                )
                 if runtime.phase == .mounted, let status = runtime.uploadStatus, !status.isDrained {
                     queueButton(status)
                 }
@@ -363,6 +367,7 @@ struct DriveRow: View {
         alert.alertStyle = .warning
         alert.messageText = title
         alert.informativeText = message
+        NSApp.activate(ignoringOtherApps: true)
         alert.runModal()
     }
 
@@ -426,8 +431,8 @@ struct DriveRow: View {
                 Task { await mounts.reauthorize(drive, oauth: oauth) }
             }
         }
-        if runtime.phase.isFailure {
-            Button("Show Error Log") { tool = .log }
+        if runtime.phase.isFailure || runtime.lastError != nil || !mounts.logLines(for: drive.id).isEmpty {
+            Button(runtime.phase.isFailure ? "Show Error Log" : "View Log…") { tool = .log }
         }
         Divider()
         if runtime.phase == .mounted {
@@ -447,8 +452,7 @@ struct DriveRow: View {
                 .accessibilityLabel("Open \(drive.name) in Finder")
                 .help("Open in Finder")
             if runtime.waitingToEject {
-                Button("Cancel Eject") { mounts.cancelEject(drive) }
-                    .accessibilityLabel("Cancel scheduled eject for \(drive.name)")
+                iconButton("Cancel Scheduled Eject", icon: "xmark.circle") { mounts.cancelEject(drive) }
             } else {
                 iconButton("Eject After Uploads", icon: "eject") { mounts.requestEject(drive) }
             }

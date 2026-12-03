@@ -102,10 +102,12 @@ struct E2ERunner {
             let sourceFolder = sourceDir.appendingPathComponent(folderName, isDirectory: true)
             let mountedFolder = mountPoint.appendingPathComponent(folderName, isDirectory: true)
             try fm.createDirectory(at: sourceFolder, withIntermediateDirectories: true)
+            let selectionName = "Finder selection.txt"
+            try Data("selection".utf8).write(to: sourceFolder.appendingPathComponent(selectionName))
             try await mounts.refreshFolder(mountPoint, on: drive)
             _ = try fm.contentsOfDirectory(atPath: mountedFolder.path)
             try Data("first".utf8).write(to: sourceFolder.appendingPathComponent("remote-only.txt"))
-            try await mounts.refreshFolder(mountedFolder, on: drive)
+            try await mounts.refreshFinderSelection([mountedFolder.appendingPathComponent(selectionName)])
             let refreshStarted = Date()
             var refreshed = false
             // macOS also caches NFS directory attributes independently of rclone.
@@ -117,7 +119,13 @@ struct E2ERunner {
                 try await Task.sleep(nanoseconds: 500_000_000)
             }
             let refreshSeconds = Date().timeIntervalSince(refreshStarted)
-            check(refreshed, "targeted refresh exposes a server-side file in a cached folder (\(Int(refreshSeconds)) s)")
+            check(refreshed, "Finder file selection refreshes the containing directory (\(Int(refreshSeconds)) s)")
+            do {
+                try await mounts.refreshFinderSelection([sourceFolder])
+                check(false, "Finder refresh rejects a folder outside OpenMount drives")
+            } catch RcloneError.unexpectedMountState {
+                check(true, "Finder refresh rejects a folder outside OpenMount drives")
+            }
 
             let saved = try store.updateDrive(drive.id) { $0.favoriteFolders.append(folderName) }
             let reloaded = ConfigStore(directory: appSupport)
@@ -153,6 +161,14 @@ struct E2ERunner {
             try await rclone.uploadMissing(followup.missing, from: batchFolder, to: remote)
             check(try String(contentsOf: sourceFolder.appendingPathComponent(bulkName), encoding: .utf8) == "bulk",
                   "batched raw manifest preserves names with spaces, Unicode and a leading hash")
+            // A replay of the previous selection must still skip existing files.
+            try Data("changed locally".utf8).write(to: batchFolder.appendingPathComponent(bulkName))
+            try Data("changed locally".utf8).write(to: batchFolder.appendingPathComponent(names[1]))
+            try await rclone.uploadMissing(followup.missing + report.missing, from: batchFolder, to: remote)
+            let bulkAfterReplay = try String(contentsOf: sourceFolder.appendingPathComponent(bulkName), encoding: .utf8)
+            let newlineAfterReplay = try String(contentsOf: sourceFolder.appendingPathComponent(names[1]), encoding: .utf8)
+            check(bulkAfterReplay == "bulk" && newlineAfterReplay == "from local",
+                  "replaying a batch leaves both bulk and newline-named destination files intact")
         } catch {
             check(false, "favorites, targeted refresh and batch comparison: \(error.localizedDescription)")
         }

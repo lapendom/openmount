@@ -18,7 +18,7 @@ final class LoginItemManager: ObservableObject {
     func setEnabled(_ on: Bool) async throws {
         do {
             if on {
-                try await SMAppService.mainApp.register()
+                try SMAppService.mainApp.register()
             } else {
                 try await SMAppService.mainApp.unregister()
             }

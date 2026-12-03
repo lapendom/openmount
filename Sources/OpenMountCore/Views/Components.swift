@@ -1,9 +1,122 @@
 import SwiftUI
+import AppKit
 
 // Use the property wrapper on SDKs whose Command Line Tools lack SwiftUIMacros.
 typealias ViewState<Value> = SwiftUI.State<Value>
 
 /// Shared visual components for the popover, wizard, and settings windows.
+
+struct AppIconView: View {
+    var size: CGFloat = 32
+
+    var body: some View {
+        if let image = Self.bundledIcon {
+            Image(nsImage: image)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+                .frame(width: size, height: size)
+                .accessibilityHidden(true)
+        } else {
+            Image(systemName: "externaldrive.fill")
+                .font(.system(size: size * 0.52, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: size, height: size)
+                .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: size * 0.26))
+                .accessibilityHidden(true)
+        }
+    }
+
+    private static let bundledIcon: NSImage? = {
+        if let url = Bundle.main.url(forResource: "OpenMount", withExtension: "icns"),
+           let image = NSImage(contentsOfFile: url.path), image.isValid {
+            return image
+        }
+        return nil
+    }()
+}
+
+/// Translucent Liquid Glass style header glyph matching macOS menu bar popovers.
+struct TransparentAppIconView: View {
+    var size: CGFloat = 34
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [Color.primary.opacity(0.13), Color.primary.opacity(0.05)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.75)
+                )
+            Canvas { ctx, sz in
+                let s = min(sz.width, sz.height)
+                let pad = s * 0.16
+                let w = s - pad * 2
+                let ox = pad
+                let oy = pad
+
+                func mapX(_ gx: CGFloat) -> CGFloat { ox + (gx - 232) / 560.0 * w }
+                func mapY(_ gy: CGFloat) -> CGFloat { oy + (gy - 222) / 560.0 * w }
+                func mapR(_ gr: CGFloat) -> CGFloat { gr / 560.0 * w }
+
+                var cloud = Path()
+                cloud.addRect(CGRect(x: mapX(362), y: mapY(400), width: mapR(300), height: mapR(92)))
+                cloud.addEllipse(in: CGRect(x: mapX(362 - 78), y: mapY(414 - 78), width: mapR(156), height: mapR(156)))
+                cloud.addEllipse(in: CGRect(x: mapX(486 - 122), y: mapY(356 - 122), width: mapR(244), height: mapR(244)))
+                cloud.addEllipse(in: CGRect(x: mapX(598 - 92), y: mapY(384 - 92), width: mapR(184), height: mapR(184)))
+                cloud.addEllipse(in: CGRect(x: mapX(662 - 78), y: mapY(414 - 78), width: mapR(156), height: mapR(156)))
+                ctx.fill(cloud, with: .foreground)
+
+                let driveRect = CGRect(x: mapX(262), y: mapY(568), width: mapR(500), height: mapR(186))
+                ctx.fill(RoundedRectangle(cornerRadius: mapR(56), style: .continuous).path(in: driveRect), with: .foreground)
+
+                ctx.blendMode = .destinationOut
+                let bayRect = CGRect(x: mapX(322), y: mapY(624), width: mapR(380), height: mapR(74))
+                ctx.fill(RoundedRectangle(cornerRadius: mapR(37), style: .continuous).path(in: bayRect), with: .color(.black))
+
+                ctx.blendMode = .normal
+                let ledRect = CGRect(x: mapX(660 - 20), y: mapY(661 - 20), width: mapR(40), height: mapR(40))
+                ctx.fill(Path(ellipseIn: ledRect), with: .foreground)
+            }
+            .compositingGroup()
+            .foregroundStyle(.primary.opacity(0.90))
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+struct SheetHeader: View {
+    let title: String
+    let subtitle: String
+    let systemImage: String
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: systemImage)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 36, height: 36)
+                .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.headline)
+                Text(subtitle)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .help(subtitle)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+}
 
 struct StatusDot: View {
     let phase: MountPhase
@@ -39,9 +152,10 @@ struct ProviderIcon: View {
 /// Status line shown under a drive name.
 struct DriveStatusText: View {
     let runtime: DriveRuntime
+    var onDismissWarning: (() -> Void)? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
+        VStack(alignment: .leading, spacing: 2) {
             switch runtime.phase {
             case .mounted:
                 if runtime.waitingToEject {
@@ -54,9 +168,6 @@ struct DriveStatusText: View {
                         Text("Mounted")
                         if let backend = runtime.backend {
                             Text("· \(backend == .fuse ? "FUSE" : "NFS")")
-                        }
-                        if runtime.isExternal {
-                            Text("· external")
                         }
                     }
                 }
@@ -73,7 +184,23 @@ struct DriveStatusText: View {
                 Text("Uploading missing files…")
             }
             if runtime.phase == .mounted, let warning = runtime.lastError {
-                self.warning(warning, tint: .orange)
+                HStack(alignment: .top, spacing: 4) {
+                    self.warning(warning, tint: .orange)
+                    if let onDismissWarning {
+                        Button {
+                            onDismissWarning()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 16, height: 16)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Dismiss warning")
+                        .accessibilityLabel("Dismiss warning")
+                    }
+                }
             }
         }
         .font(.caption)
@@ -92,7 +219,7 @@ struct DriveStatusText: View {
     }
 }
 
-/// Log viewer shown when a drive fails.
+/// Log viewer shown when a drive fails or has diagnostics.
 struct LogSheet: View {
     let drive: CloudDrive
     let runtime: DriveRuntime
@@ -104,29 +231,48 @@ struct LogSheet: View {
         return runtime.lastError
     }
 
+    private var logLines: [String] {
+        mounts.logLines(for: drive.id)
+    }
+
     private var exportedText: String {
-        ([summary].compactMap { $0 } + runtime.logTail).joined(separator: "\n")
+        ([summary].compactMap { $0 } + logLines).joined(separator: "\n")
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            Text("rclone log - \(drive.name)")
-                .font(.headline)
-                .padding()
+        VStack(alignment: .leading, spacing: 0) {
+            SheetHeader(
+                title: "rclone Log",
+                subtitle: drive.name,
+                systemImage: "doc.text.magnifyingglass"
+            )
+            .padding(18)
             if let summary {
-                Text(summary)
-                    .font(.callout.weight(.medium))
-                    .foregroundColor(.red)
+                Label(summary, systemImage: "exclamationmark.triangle")
+                    .font(.callout)
+                    .foregroundStyle(.primary)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding([.horizontal, .bottom])
+                    .padding(10)
+                    .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 12)
             }
             Divider()
             ScrollView {
-                Text(runtime.logTail.joined(separator: "\n"))
-                    .font(.system(size: 11, design: .monospaced))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
+                if logLines.isEmpty {
+                    Text("No log lines recorded for this session.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                } else {
+                    Text(logLines.joined(separator: "\n"))
+                        .font(.system(size: 11, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                }
             }
             Divider()
             HStack {
@@ -135,9 +281,10 @@ struct LogSheet: View {
                     pasteboard.clearContents()
                     pasteboard.setString(exportedText, forType: .string)
                 }
+                .disabled(exportedText.isEmpty)
                 Button("Save Log…") {
                     let panel = NSSavePanel()
-                    panel.nameFieldStringValue = "OpenMount-log.txt"
+                    panel.nameFieldStringValue = "OpenMount-\(RemoteNameSanitizer.sanitize(drive.name))-log.txt"
                     if panel.runModal() == .OK, let url = panel.url {
                         do {
                             try exportedText.write(to: url, atomically: true, encoding: .utf8)
@@ -146,17 +293,20 @@ struct LogSheet: View {
                         }
                     }
                 }
+                .disabled(exportedText.isEmpty)
                 Spacer()
-                Button("Retry Mount") {
-                    Task { await mounts.mount(drive) }
-                    dismiss()
+                if runtime.phase != .mounted && !runtime.phase.isBusy {
+                    Button("Retry Mount") {
+                        Task { await mounts.mount(drive) }
+                        dismiss()
+                    }
                 }
                 Button("Close") { dismiss() }
                     .keyboardShortcut(.defaultAction)
             }
-            .padding(12)
+            .padding(14)
         }
-        .frame(minWidth: 480, minHeight: 360)
+        .frame(width: 520, height: 380)
     }
 }
 

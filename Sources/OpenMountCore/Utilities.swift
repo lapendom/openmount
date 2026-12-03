@@ -170,3 +170,75 @@ enum PrivilegedRunner {
             .replacingOccurrences(of: "\"", with: "\\\"") + "\""
     }
 }
+
+/// Identifies a running app bundle by short version + build number so
+/// double-clicking the same version opens the active popover instead of
+/// launching a duplicate menu bar app.
+struct AppVersionIdentity: Codable, Equatable {
+    let shortVersion: String
+    let buildVersion: String
+
+    init?(infoDictionary: [String: Any]?) {
+        guard let short = infoDictionary?["CFBundleShortVersionString"] as? String,
+              let build = infoDictionary?["CFBundleVersion"] as? String,
+              !short.isEmpty, !build.isEmpty else {
+            return nil
+        }
+        self.shortVersion = short
+        self.buildVersion = build
+    }
+
+    init(shortVersion: String, buildVersion: String) {
+        self.shortVersion = shortVersion
+        self.buildVersion = buildVersion
+    }
+}
+
+struct RunningInstanceRecord: Codable, Equatable {
+    let pid: Int32
+    let identity: AppVersionIdentity
+}
+
+@MainActor
+enum SingleInstanceCoordinator {
+    static let showPopoverNotification = Notification.Name("org.openmount.app.showPopover")
+
+    static func notificationObject(bundleIdentifier: String, pid: Int32) -> String {
+        "\(bundleIdentifier):\(pid)"
+    }
+
+    static func instanceFileURL(directory: URL? = nil) -> URL {
+        (directory ?? ConfigStore.defaultDirectory()).appendingPathComponent("running-instance.json")
+    }
+
+    static func loadRecord(from url: URL) -> RunningInstanceRecord? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(RunningInstanceRecord.self, from: data)
+    }
+
+    static func saveRecord(_ record: RunningInstanceRecord, to url: URL) {
+        guard let data = try? JSONEncoder().encode(record) else { return }
+        try? data.write(to: url, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    static func removeRecordIfOwned(pid: Int32, at url: URL) {
+        guard loadRecord(from: url)?.pid == pid else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    /// Returns true when a running instance shares `current` version and
+    /// build number. Prefers the running process's recorded identity when
+    /// `pid` matches, falling back to the bundle's Info.plist.
+    static func matches(
+        current: AppVersionIdentity,
+        candidatePID: Int32,
+        candidateBundleIdentity: AppVersionIdentity?,
+        recorded: RunningInstanceRecord?
+    ) -> Bool {
+        if let recorded, recorded.pid == candidatePID {
+            return recorded.identity == current
+        }
+        return candidateBundleIdentity == current
+    }
+}

@@ -67,15 +67,17 @@ final class ProcessWaiter: @unchecked Sendable {
         resumees.forEach { $0.resume(returning: status) }
     }
 
+    private func currentStatusIfExited() -> Int32? {
+        lock.lock()
+        defer { lock.unlock() }
+        return exited ? status : nil
+    }
+
     /// Suspends until the process exits; returns its exit status.
     func exitStatus() async -> Int32 {
-        lock.lock()
-        if exited {
-            let st = status
-            lock.unlock()
+        if let st = currentStatusIfExited() {
             return st
         }
-        lock.unlock()
 
         return await withCheckedContinuation { (cont: CheckedContinuation<Int32, Never>) in
             lock.lock()
@@ -189,10 +191,20 @@ enum Shell {
         let waiter = ProcessWaiter()
         waiter.attach(process)
 
-        if let timeout {
-            try await awaitWithTimeout(process: process, waiter: waiter, timeout: timeout, program: program)
-        } else {
-            _ = await waiter.exitStatus()
+        try await withTaskCancellationHandler {
+            if let timeout {
+                try await awaitWithTimeout(process: process, waiter: waiter, timeout: timeout, program: program)
+            } else {
+                _ = await waiter.exitStatus()
+                if Task.isCancelled {
+                    await stopProcess(process, waiter: waiter)
+                    throw CancellationError()
+                }
+            }
+        } onCancel: {
+            if process.isRunning {
+                process.terminate()
+            }
         }
 
         // Give the pipes a beat to deliver trailing bytes after termination.
@@ -204,6 +216,20 @@ enum Shell {
             stdout: out.collectedString(),
             stderr: err.collectedString()
         )
+    }
+
+    private static func stopProcess(_ process: Process, waiter: ProcessWaiter) async {
+        if process.isRunning {
+            process.terminate()
+            let graceDeadline = Date().addingTimeInterval(0.5)
+            while process.isRunning && Date() < graceDeadline {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            if process.isRunning {
+                kill(process.processIdentifier, SIGKILL)
+            }
+        }
+        _ = await waiter.exitStatus()
     }
 
     private static func awaitWithTimeout(
@@ -233,17 +259,14 @@ enum Shell {
         }
 
         if timedOut {
-            // Grace, then force, then wait for the exit.
-            process.terminate()
-            try? await Task.sleep(nanoseconds: 500_000_000)
-            if process.isRunning {
-                kill(process.processIdentifier, SIGKILL)
-            }
-        }
-        _ = await waiter.exitStatus()
-        if timedOut {
+            await stopProcess(process, waiter: waiter)
             throw ShellError.timedOut(program: program.lastPathComponent)
         }
+        if Task.isCancelled {
+            await stopProcess(process, waiter: waiter)
+            throw CancellationError()
+        }
+        _ = await waiter.exitStatus()
     }
 
     /// True when the signal could be sent to a live pid.
@@ -268,11 +291,14 @@ final class LogFileTail: @unchecked Sendable {
 
     private var stopped = false
 
-    init(url: URL, onLine: @escaping @Sendable (String) -> Void) throws {
+    init(url: URL, startAtEnd: Bool = false, onLine: @escaping @Sendable (String) -> Void) throws {
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw ShellError.launchFailed(path: url.path, reason: "log file does not exist")
         }
         handle = try FileHandle(forReadingFrom: url)
+        if startAtEnd {
+            _ = try? handle.seekToEnd()
+        }
         lineHandler = onLine
         handle.readabilityHandler = { [weak self] handle in
             guard let self else { return }

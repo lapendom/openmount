@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import Darwin
 
 /// Collects rclone startup milestones off the main actor.
 final class MountStartupLog: @unchecked Sendable {
@@ -57,13 +58,13 @@ final class MountManager: ObservableObject {
     private var logBuffers: [UUID: RingBuffer] = [:]
     private var expectedExit: Set<UUID> = []
     private var exitWatchers: [UUID: Task<Void, Never>] = [:]
-    private struct MountSession: Codable {
+    struct MountSession: Codable, Equatable {
         let pid: Int32
         let port: Int
         let credentials: RCCredentials
     }
 
-    private var ejectTasks: [UUID: Task<Bool, Never>] = [:]
+    private var ejectTasks: [UUID: (token: UUID, task: Task<Bool, Never>)] = [:]
     private var statsPollers: [UUID: Task<Void, Never>] = [:]
     private var healthCheckInFlight = false
 
@@ -161,7 +162,18 @@ final class MountManager: ObservableObject {
                     self.updateRuntime(id) { $0.mountProgress = progress }
                 }
             }
-            let port = startupLog.snapshot.port
+            var port = startupLog.snapshot.port
+            if port == nil {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                port = startupLog.snapshot.port
+            }
+            if port == nil, let text = try? String(contentsOf: logFile, encoding: .utf8) {
+                for line in text.split(separator: "\n") {
+                    if let parsed = RcloneService.parseRCPort(line: String(line)) {
+                        port = parsed
+                    }
+                }
+            }
             if let port {
                 saveSession(MountSession(pid: spawn.process.pid, port: port, credentials: rc), for: id)
             }
@@ -245,11 +257,15 @@ final class MountManager: ObservableObject {
             cleanupAfterUnmount(drive)
             updateRuntime(id) {
                 $0.phase = .unmounted
+                $0.mountProgress = .connecting
+                $0.uploadStatus = nil
                 $0.pid = nil
                 $0.rcPort = nil
+                $0.startedAt = nil
                 $0.isExternal = false
                 $0.cacheBytes = nil
                 $0.lastError = nil
+                $0.logTail = []
             }
             removeMountPointIfCustom(drive)
         } catch {
@@ -301,22 +317,30 @@ final class MountManager: ObservableObject {
     func requestEject(_ drive: CloudDrive) -> Task<Bool, Never>? {
         let id = drive.id
         guard phase(for: id) == .mounted else { return nil }
-        if let task = ejectTasks[id] { return task }
+        if let existing = ejectTasks[id], !existing.task.isCancelled { return existing.task }
+        let token = UUID()
         updateRuntime(id) { $0.waitingToEject = true; $0.lastError = nil }
         let task = Task { [weak self] in
             guard let self else { return false }
             defer {
-                self.ejectTasks[id] = nil
-                if self.runtimes[id] != nil { self.updateRuntime(id) { $0.waitingToEject = false } }
+                if self.ejectTasks[id]?.token == token {
+                    self.ejectTasks[id] = nil
+                    if self.runtimes[id] != nil { self.updateRuntime(id) { $0.waitingToEject = false } }
+                }
             }
             return await self.ejectWhenDrained(drive)
         }
-        ejectTasks[id] = task
+        ejectTasks[id] = (token, task)
         return task
     }
 
     func cancelEject(_ drive: CloudDrive) {
-        ejectTasks[drive.id]?.cancel()
+        let id = drive.id
+        ejectTasks[id]?.task.cancel()
+        ejectTasks[id] = nil
+        if runtimes[id] != nil {
+            updateRuntime(id) { $0.waitingToEject = false }
+        }
     }
 
     private func ejectWhenDrained(_ drive: CloudDrive) async -> Bool {
@@ -393,7 +417,10 @@ final class MountManager: ObservableObject {
         guard let current = store.drive(id: id), !phase(for: id).isBusy else {
             throw RcloneError.unexpectedMountState("The drive changed state. Reopen its options and try again.")
         }
-        let remount = phase(for: id) == .mounted
+        let mountFlagsChanged = draft.backend != current.backend
+            || draft.vfs != current.vfs
+            || draft.readOnly != current.readOnly
+        let remount = phase(for: id) == .mounted && mountFlagsChanged
         if remount {
             guard let eject = requestEject(current), await eject.value else { return false }
         }
@@ -402,8 +429,14 @@ final class MountManager: ObservableObject {
                try await hasPendingCacheWrites(current) {
                 throw RcloneError.unexpectedMountState("Reconnect with the existing options and let pending writes finish before changing write or cache mode.")
             }
-            guard !phase(for: id).isMountedLike, !phase(for: id).isBusy else {
-                throw RcloneError.unexpectedMountState("The drive changed state. Reopen its options and try again.")
+            if remount {
+                guard !phase(for: id).isMountedLike, !phase(for: id).isBusy else {
+                    throw RcloneError.unexpectedMountState("The drive changed state. Reopen its options and try again.")
+                }
+            } else {
+                guard !phase(for: id).isBusy else {
+                    throw RcloneError.unexpectedMountState("The drive changed state. Reopen its options and try again.")
+                }
             }
             let updated = try store.updateDrive(id) {
                 $0.backend = draft.backend
@@ -606,7 +639,7 @@ final class MountManager: ObservableObject {
 
     func uploadError(for path: String, drive: CloudDrive) -> String? {
         let marker = ": \(path): vfs cache: "
-        let lines = logBuffers[drive.id]?.snapshot ?? []
+        let lines = logLines(for: drive.id)
         for line in lines.reversed() where line.contains("ERROR") {
             if let range = line.range(of: marker) {
                 return String(line[range.upperBound...])
@@ -615,8 +648,45 @@ final class MountManager: ObservableObject {
         return nil
     }
 
+    func logLines(for id: UUID) -> [String] {
+        let live = logBuffers[id]?.snapshot ?? []
+        return live.isEmpty ? runtime(for: id).logTail : live
+    }
+
+    func clearWarning(for id: UUID) {
+        guard phase(for: id) == .mounted else { return }
+        updateRuntime(id) { $0.lastError = nil }
+    }
+
     func canRefreshFolders(_ drive: CloudDrive) -> Bool {
         activeClient(for: drive.id) != nil
+    }
+
+    func refreshFinderSelection(_ items: [URL]) async throws {
+        let mountedDrives = store.drives.filter { phase(for: $0.id) == .mounted }
+        let targets = try await Task.detached(priority: .userInitiated) {
+            let roots = mountedDrives.map { (drive: $0, path: Self.mountPathComponents($0.mountPath)) }
+                .sorted { $0.path.count > $1.path.count }
+            var seen = Set<[String]>()
+            return try items.compactMap { item -> (folder: URL, drive: CloudDrive)? in
+                guard item.isFileURL else {
+                    throw RcloneError.unexpectedMountState("Select a file or folder in Finder.")
+                }
+                let values = try item.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+                let isFolder = values.isDirectory == true && values.isPackage != true
+                let folder = isFolder ? item : item.deletingLastPathComponent()
+                let path = Self.mountPathComponents(folder.path)
+                guard let owner = roots.first(where: { path.starts(with: $0.path) }) else {
+                    throw RcloneError.unexpectedMountState("Select a file or folder on a drive mounted by OpenMount.")
+                }
+                guard seen.insert(path).inserted else { return nil }
+                return (folder, owner.drive)
+            }
+        }.value
+
+        for target in targets {
+            try await refreshFolder(target.folder, on: target.drive)
+        }
     }
 
     func refreshFolder(_ folder: URL, on drive: CloudDrive) async throws {
@@ -637,10 +707,14 @@ final class MountManager: ObservableObject {
     }
 
     nonisolated static func relativeFolderPath(_ folder: URL, mountPath: String) -> String? {
-        let root = URL(fileURLWithPath: RcloneService.normalizeMountPath(mountPath)).standardizedFileURL.pathComponents
-        let target = URL(fileURLWithPath: RcloneService.normalizeMountPath(folder.path)).standardizedFileURL.pathComponents
+        let root = mountPathComponents(mountPath)
+        let target = mountPathComponents(folder.path)
         guard target.starts(with: root) else { return nil }
         return target.dropFirst(root.count).joined(separator: "/")
+    }
+
+    nonisolated private static func mountPathComponents(_ path: String) -> [String] {
+        URL(fileURLWithPath: RcloneService.normalizeMountPath(path)).standardizedFileURL.pathComponents
     }
 
     private func sessionURL(for id: UUID) -> URL {
@@ -669,30 +743,70 @@ final class MountManager: ObservableObject {
         for drive in store.drives {
             let normalized = RcloneService.normalizeMountPath(drive.mountPath)
             guard table.contains(where: { $0.mountPoint == drive.mountPath || $0.mountPoint == normalized }) else {
+                // Remove stale session/log artifacts left by a mount that ended while the app was closed.
+                try? FileManager.default.removeItem(at: sessionURL(for: drive.id))
+                try? FileManager.default.removeItem(at: logsDirectory.appendingPathComponent("\(drive.id.uuidString).log"))
                 continue
             }
             let pids = await rclone.findRclonePids(drive: drive)
-            if let pid = pids.first {
-                let data = try? Data(contentsOf: sessionURL(for: drive.id))
-                let session = data.flatMap { try? JSONDecoder().decode(MountSession.self, from: $0) }
-                let verifiedSession = session.flatMap { $0.pid == pid && (1...65535).contains($0.port) ? $0 : nil }
-                rcCredentials[drive.id] = verifiedSession?.credentials
+            let data = try? Data(contentsOf: sessionURL(for: drive.id))
+            let session = data.flatMap { try? JSONDecoder().decode(MountSession.self, from: $0) }
+            if let adopted = Self.selectAdoptedSession(pids: pids, session: session) {
+                rcCredentials[drive.id] = adopted.session?.credentials
+                attachAdoptedLogTail(for: drive.id)
                 updateRuntime(drive.id) {
                     $0.phase = .mounted
-                    $0.pid = pid
+                    $0.pid = adopted.pid
                     $0.isExternal = true
                     $0.startedAt = Date()
-                    $0.rcPort = verifiedSession?.port
+                    $0.rcPort = adopted.session?.port
                     $0.backend = drive.backend.resolved
                 }
                 installStatsPoller(for: drive)
-                Log.mount.info("Adopted existing mount for \(drive.name, privacy: .public) (pid \(pid))")
+                Log.mount.info("Adopted existing mount for \(drive.name, privacy: .public) (pid \(adopted.pid))")
             } else {
                 setFailed(
                     drive.id,
                     "\(drive.mountPath) is occupied by a volume that is not an OpenMount mount. Eject it in Finder (or remove the directory) and mount \(drive.name) again."
                 )
             }
+        }
+    }
+
+    nonisolated static func selectAdoptedSession(
+        pids: [Int32],
+        session: MountSession?
+    ) -> (pid: Int32, session: MountSession?)? {
+        guard !pids.isEmpty else { return nil }
+        if let session,
+           (1...65535).contains(session.port),
+           pids.contains(session.pid) {
+            return (session.pid, session)
+        }
+        return (pids.last!, nil)
+    }
+
+    private func attachAdoptedLogTail(for id: UUID) {
+        let logFile = logsDirectory.appendingPathComponent("\(id.uuidString).log")
+        guard FileManager.default.fileExists(atPath: logFile.path) else { return }
+        let buffer = RingBuffer()
+        if let handle = try? FileHandle(forReadingFrom: logFile) {
+            let size = (try? handle.seekToEnd()) ?? 0
+            let offset = size > 65_536 ? size - 65_536 : 0
+            try? handle.seek(toOffset: offset)
+            let data = (try? handle.readToEnd()) ?? Data()
+            try? handle.close()
+            let text = String(decoding: data, as: UTF8.self)
+            var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            if offset > 0, !lines.isEmpty { lines.removeFirst() }
+            for line in lines where !line.isEmpty && !line.contains("as authenticated user") {
+                buffer.append(line)
+            }
+        }
+        logBuffers[id] = buffer
+        logTails[id]?.stop()
+        logTails[id] = try? LogFileTail(url: logFile, startAtEnd: true) { line in
+            if !line.contains("as authenticated user") { buffer.append(line) }
         }
     }
 
@@ -787,12 +901,10 @@ final class MountManager: ObservableObject {
 
     /// Remove mount point directories outside /Volumes after unmount (they
     /// are user-created, so no admin prompt is needed to recreate them).
+    /// POSIX `rmdir` removes the directory only when empty.
     private func removeMountPointIfCustom(_ drive: CloudDrive) {
         guard !drive.mountPath.hasPrefix("/Volumes/") else { return }
-        let fm = FileManager.default
-        if fm.fileExists(atPath: drive.mountPath) {
-            try? fm.removeItem(atPath: drive.mountPath)
-        }
+        _ = Darwin.rmdir(drive.mountPath)
     }
 
     // MARK: - Watchers and pollers
@@ -824,6 +936,19 @@ final class MountManager: ObservableObject {
             while !Task.isCancelled {
                 let stats = await client.stats()
                 guard let self, !Task.isCancelled, self.phase(for: id) == .mounted else { return }
+                if stats == nil,
+                   self.runtime(for: id).isExternal,
+                   !self.expectedExit.contains(id),
+                   let pid = self.runtime(for: id).pid,
+                   !Shell.processAlive(pid: pid) {
+                    self.rcCredentials[id] = nil
+                    self.stopWatchers(id)
+                    if await self.rclone.isMounted(path: drive.mountPath) {
+                        _ = try? await self.rclone.unmountVolume(at: drive.mountPath, force: true)
+                    }
+                    self.setFailed(id, "rclone exited unexpectedly. \(drive.name) was unmounted.")
+                    return
+                }
                 self.updateRuntime(id) {
                     $0.cacheBytes = stats?.diskCache?.bytesUsed
                     $0.uploadStatus = stats?.diskCache?.uploadStatus

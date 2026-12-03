@@ -181,6 +181,7 @@ struct AddConnectionView: View {
     /// a remote for a wizard the user has already closed (it would
     /// leave an orphan section holding a live token).
     @ViewState private var cancelled = false
+    @ViewState private var showCryptPassword = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -280,7 +281,7 @@ struct AddConnectionView: View {
             }
             return state.reusedRemoteName != nil || missingRequiredFields.isEmpty
         case .options:
-            return VolumeNameSanitizer.sanitize(effectiveVolumeName) != "Drive" || !state.volumeName.isEmpty
+            return !state.useCustomMountPath || !state.customMountPath.trimmingCharacters(in: .whitespaces).isEmpty
         case .encryption:
             if state.cryptEnabled {
                 return !state.cryptPassword.isEmpty
@@ -606,8 +607,14 @@ struct AddConnectionView: View {
                     tokenJSON: token,
                     rclone: rclone
                 )
+            } catch OAuthError.cancelled {
+                // User cancelled sign-in or closed the wizard.
+            } catch is CancellationError {
+                // Cancelled task.
             } catch {
-                errorMessage = error.localizedDescription
+                if !cancelled {
+                    errorMessage = error.localizedDescription
+                }
             }
             oauthRunning = false
         }
@@ -627,6 +634,7 @@ struct AddConnectionView: View {
                     TextField("Whole drive (root)", text: $state.remotePath)
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 240)
+                        .onChange(of: state.remotePath) { _ in testState = .notRun }
                 }
                 LabeledRow("Custom mount path", footnote: "Leave off to mount under /Volumes (first mount asks for your Mac password once).") {
                     HStack {
@@ -635,7 +643,9 @@ struct AddConnectionView: View {
                             .labelsHidden()
                         TextField("/Users/you/mounts/drive", text: $state.customMountPath)
                             .textFieldStyle(.roundedBorder)
-                            .frame(width: 240)
+                            .frame(width: 190)
+                            .disabled(!state.useCustomMountPath)
+                        Button("Browse…") { chooseCustomMountPath() }
                             .disabled(!state.useCustomMountPath)
                     }
                 }
@@ -669,13 +679,13 @@ struct AddConnectionView: View {
                             get: { state.vfs.cacheMaxSizeGB ?? 5 },
                             set: { state.vfs.cacheMaxSizeGB = $0 }
                         ), in: 1...500) {
-                            Text("Max cache size: \(state.vfs.cacheMaxSizeGB ?? 0) GB")
+                            Text("Max cache size: \(state.vfs.cacheMaxSizeGB ?? 5) GB")
                         }
                         Stepper(value: Binding(
                             get: { state.vfs.cacheMaxAgeHours ?? 24 },
                             set: { state.vfs.cacheMaxAgeHours = $0 }
                         ), in: 1...720) {
-                            Text("Cache max age: \(state.vfs.cacheMaxAgeHours ?? 0) h")
+                            Text("Cache max age: \(state.vfs.cacheMaxAgeHours ?? 24) h")
                         }
                         Stepper(value: $state.vfs.readChunkSizeMB, in: 4...256, step: 4) {
                             Text("Read chunk size: \(state.vfs.readChunkSizeMB) MB")
@@ -684,7 +694,7 @@ struct AddConnectionView: View {
                             get: { state.vfs.readAheadMB ?? 256 },
                             set: { state.vfs.readAheadMB = $0 }
                         ), in: 0...1024, step: 32) {
-                            Text("Read ahead: \(state.vfs.readAheadMB ?? 0) MB (full mode)")
+                            Text("Read ahead: \(state.vfs.readAheadMB ?? 256) MB (full mode)")
                         }
                         Toggle("Skip com.apple.* extended attributes", isOn: $state.vfs.ignoreAppleXattr)
                         LabeledRow("Extra rclone flags", footnote: "Whitespace separated; appended verbatim to the mount command.") {
@@ -697,6 +707,19 @@ struct AddConnectionView: View {
                 }
             }
             .padding(16)
+        }
+    }
+
+    private func chooseCustomMountPath() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose Mount Folder"
+        panel.prompt = "Choose"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        if panel.runModal() == .OK, let url = panel.url {
+            state.customMountPath = url.path
         }
     }
 
@@ -732,14 +755,35 @@ struct AddConnectionView: View {
                             Toggle("Encrypt directory names", isOn: $state.cryptDirectoryNames)
                             Divider()
                             LabeledRow("Password", footnote: "Client-side encryption. Files are unreadable in the cloud without it.") {
-                                SecureField("Password", text: $state.cryptPassword)
+                                HStack(spacing: 6) {
+                                    Group {
+                                        if showCryptPassword {
+                                            TextField("Password", text: $state.cryptPassword)
+                                        } else {
+                                            SecureField("Password", text: $state.cryptPassword)
+                                        }
+                                    }
                                     .textFieldStyle(.roundedBorder)
-                                    .frame(width: 240)
+                                    .frame(width: 210)
+                                    Button {
+                                        showCryptPassword.toggle()
+                                    } label: {
+                                        Image(systemName: showCryptPassword ? "eye.slash" : "eye")
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .help(showCryptPassword ? "Hide password" : "Show password")
+                                }
                             }
                             HStack {
                                 Button("Generate Strong Password") {
                                     state.cryptPassword = Self.generatePassword()
                                 }
+                                Button("Copy") {
+                                    let pasteboard = NSPasteboard.general
+                                    pasteboard.clearContents()
+                                    pasteboard.setString(state.cryptPassword, forType: .string)
+                                }
+                                .disabled(state.cryptPassword.isEmpty)
                             }
                             Toggle("Use a file-name salt (password2)", isOn: $state.cryptUseSalt)
                             if state.cryptUseSalt {
@@ -762,12 +806,20 @@ struct AddConnectionView: View {
     }
 
     private static func generatePassword() -> String {
-        var bytes = [UInt8](repeating: 0, count: 24)
-        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
-            return UUID().uuidString
+        let alphabet = Array("abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789")
+        let limit = 256 - (256 % alphabet.count)
+        var result = ""
+        while result.count < 24 {
+            var bytes = [UInt8](repeating: 0, count: 32)
+            guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+                return UUID().uuidString
+            }
+            for byte in bytes where Int(byte) < limit {
+                result.append(alphabet[Int(byte) % alphabet.count])
+                if result.count == 24 { break }
+            }
         }
-        let alphabet = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-        return String(bytes.compactMap { alphabet[alphabet.index(alphabet.startIndex, offsetBy: Int($0) % alphabet.count)] })
+        return result
     }
 
     // MARK: Step 5 - review

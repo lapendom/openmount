@@ -31,6 +31,7 @@ CORE_SOURCES=(
     Sources/OpenMountCore/Services/NetworkMonitor.swift
     Sources/OpenMountCore/Services/LoginItemManager.swift
     Sources/OpenMountCore/MenuBarController.swift
+    Sources/OpenMountCore/FinderRefreshService.swift
     Sources/OpenMountCore/Views/Components.swift
     Sources/OpenMountCore/Views/MenuBarView.swift
     Sources/OpenMountCore/Views/DriveToolsView.swift

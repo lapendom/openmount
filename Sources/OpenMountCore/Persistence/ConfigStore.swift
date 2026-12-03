@@ -47,13 +47,16 @@ struct ExistingAccount: Identifiable, Equatable {
 /// rclone.conf - this file never contains credentials.
 @MainActor
 final class ConfigStore: ObservableObject {
-    @Published private(set) var drives: [CloudDrive] = []
-    @Published var settings = AppSettings() {
-        didSet { persist() }
-    }
-
     let directory: URL
     private var fileURL: URL { directory.appendingPathComponent("config.json") }
+    private var isLoading = false
+
+    @Published private(set) var drives: [CloudDrive] = []
+    @Published var settings = AppSettings() {
+        didSet {
+            if !isLoading { persist() }
+        }
+    }
 
     /// Default: ~/Library/Application Support/OpenMount (created, mode 700).
     static func defaultDirectory() -> URL {
@@ -83,6 +86,8 @@ final class ConfigStore: ObservableObject {
                 // newer data matters.
                 Log.config.error("config.json was written by a newer OpenMount (version \(decoded.version)); unknown fields are ignored and would be dropped on save.")
             }
+            isLoading = true
+            defer { isLoading = false }
             drives = decoded.drives
             settings = decoded.settings
         } catch {
