@@ -1,6 +1,10 @@
 # OpenMount
 
-[![CI](https://github.com/sulthonzh/openmount/actions/workflows/ci.yml/badge.svg)](https://github.com/sulthonzh/openmount/actions/workflows/ci.yml)
+OpenMount was originally created by [Sulthonzh](https://github.com/sulthonzh).
+This modified edition is based on [OpenMount v0.2.0](https://github.com/sulthonzh/openmount/tree/v0.2.0)
+and retains the upstream Git history and [MIT license](LICENSE).
+
+[![Upstream CI](https://github.com/sulthonzh/openmount/actions/workflows/ci.yml/badge.svg)](https://github.com/sulthonzh/openmount/actions/workflows/ci.yml)
 
 Open-source, lightweight, native macOS menu bar app that mounts cloud storage
 (Google Drive, OneDrive, Dropbox, S3, SFTP) as real volumes under `/Volumes`.
@@ -290,16 +294,7 @@ OpenMount requires macOS 13. Current rclone releases require macOS 12+.
 ## Development
 
 ```bash
-git clone https://github.com/sulthonzh/openmount.git
-cd openmount
-make test   # 79 tests: mount command contract (incl. subfolder mounts,
-            # per-drive cache dir), output parsers (validated against real
-            # rclone 1.68 output), config store round-trip and migration,
-            # shared-remote account queries, wizard state (stale-remote
-            # invalidation, reuse, labels, provider-switch token guard,
-            # OneDrive drive discovery), process engine (spawn,
-            # timeout-kill, streaming), privilege-escaping contract,
-            # argv-signature pid matching, re-auth config update contract
+make test   # Run the unit tests from this checkout.
 swift test  # canonical SwiftPM path (Xcode 16+ / healthy toolchains)
 ```
 
