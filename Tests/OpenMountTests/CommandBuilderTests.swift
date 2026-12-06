@@ -42,7 +42,6 @@ struct CommandBuilderTests {
             "--vfs-cache-max-age", "24h",
             "--dir-cache-time", "30m",
             "--vfs-read-chunk-size", "32M",
-            "--vfs-read-ahead", "256M",
             "--vfs-write-back", "5s",
             "--noapplexattr",
             "--cache-dir", "/cache",
@@ -51,7 +50,24 @@ struct CommandBuilderTests {
             "--rc", "--rc-addr", "127.0.0.1:0",
             "--log-file", "/tmp/logs/drive.log",
             "--log-level", "INFO",
+            "-o", "soft,timeo=100,retrans=3",
         ])
+    }
+
+    @Test func nfsMountArgumentsWithExplicitReadAhead() {
+        var drive = makeDrive()
+        drive.vfs.readAheadMB = 64
+        let args = RcloneService.mountArguments(
+            drive: drive,
+            backend: .nfs,
+            configPath: "/tmp/rclone.conf",
+            logFile: "/tmp/logs/drive.log",
+            cacheDir: "/cache"
+        )
+        #expect(args.contains { $0 == "--vfs-read-ahead" })
+        #expect(args.contains("64M"))
+        #expect(args.contains("-o"))
+        #expect(args.contains("soft,timeo=100,retrans=3"))
     }
 
     @Test func fuseMountUsesMountSubcommand() {

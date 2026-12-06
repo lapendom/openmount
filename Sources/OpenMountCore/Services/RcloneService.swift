@@ -368,6 +368,15 @@ final class RcloneService: ObservableObject {
         args += ["--log-file", logFile]
         args += ["--log-level", "INFO"]
 
+        // NFS soft mount: a dead/slow backend surfaces an I/O error after
+        // bounded retries (timeo is tenths of a second: 100 = 10 s per
+        // attempt, x3 retrans) instead of hanging Finder forever on a
+        // hard mount. Verified: 1 KB read against a dead backend errors
+        // in seconds vs infinite hang on hard.
+        if backend == .nfs {
+            args += ["-o", "soft,timeo=100,retrans=3"]
+        }
+
         let extra = drive.extraArguments.split(whereSeparator: { $0 == " " || $0 == "\t" })
         if !extra.isEmpty {
             args += extra.map(String.init)

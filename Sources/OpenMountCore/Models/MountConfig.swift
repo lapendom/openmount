@@ -89,7 +89,10 @@ struct VFSSettings: Codable, Equatable {
     /// --vfs-read-chunk-size in megabytes.
     var readChunkSizeMB: Int = 32
     /// --vfs-read-ahead in megabytes (full cache mode only).
-    var readAheadMB: Int? = 256
+    /// nil = no read-ahead: 256M of prefetch saturates slow links and
+    /// queues every interactive op behind bulk fetches (the Finder-stuck
+    /// bug). Opt in for sequential media streaming.
+    var readAheadMB: Int?
     /// --vfs-write-back in seconds.
     var writeBackSeconds: Int = 5
     /// --noapplexattr: skip com.apple.* extended attributes so Finder
@@ -107,7 +110,7 @@ struct VFSSettings: Codable, Equatable {
         cacheMaxAgeHours = try c.decodeIfPresent(Int.self, forKey: .cacheMaxAgeHours) ?? 24
         dirCacheTimeMinutes = try c.decodeIfPresent(Int.self, forKey: .dirCacheTimeMinutes) ?? 30
         readChunkSizeMB = try c.decodeIfPresent(Int.self, forKey: .readChunkSizeMB) ?? 32
-        readAheadMB = try c.decodeIfPresent(Int.self, forKey: .readAheadMB) ?? 256
+        readAheadMB = try c.decodeIfPresent(Int.self, forKey: .readAheadMB)
         writeBackSeconds = try c.decodeIfPresent(Int.self, forKey: .writeBackSeconds) ?? 5
         ignoreAppleXattr = try c.decodeIfPresent(Bool.self, forKey: .ignoreAppleXattr) ?? true
     }

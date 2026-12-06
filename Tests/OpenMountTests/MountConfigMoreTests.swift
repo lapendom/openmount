@@ -60,7 +60,7 @@ struct MountConfigMoreTests {
         #expect(settings.cacheMaxAgeHours == 24)
         #expect(settings.dirCacheTimeMinutes == 30)
         #expect(settings.readChunkSizeMB == 32)
-        #expect(settings.readAheadMB == 256)
+        #expect(settings.readAheadMB == nil)
         #expect(settings.writeBackSeconds == 5)
         #expect(settings.ignoreAppleXattr)
     }
@@ -86,7 +86,7 @@ struct MountConfigMoreTests {
         #expect(decoded.cacheMaxAgeHours == 24)
         #expect(decoded.dirCacheTimeMinutes == 60)
         #expect(decoded.readChunkSizeMB == 64)
-        #expect(decoded.readAheadMB == 256)
+        #expect(decoded.readAheadMB == nil)
         #expect(decoded.writeBackSeconds == 15)
         #expect(decoded.ignoreAppleXattr == false)
     }

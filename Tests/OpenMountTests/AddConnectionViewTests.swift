@@ -964,7 +964,7 @@ struct AddConnectionViewTests {
         #expect(texts.contains("Advanced cache and transfer settings"))
         // DisclosureGroup builds its content eagerly: the advanced
         // steppers render even collapsed.
-        #expect(texts.contains("Read ahead: 256 MB (full mode)"))
+        #expect(texts.contains("Read ahead: 0 MB (full mode)"))
         #expect(texts.contains("Skip com.apple.* extended attributes"))
         #expect(texts.contains { $0.contains("Whitespace separated") })
         #expect(texts.contains("Max cache size: 0 GB"))
