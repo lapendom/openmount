@@ -57,6 +57,14 @@ for i in 2 3 4 5; do diff <(sort /tmp/lcov-1) <(sort /tmp/lcov-$i) | head -20; d
 
 ### Known residual (RE-DIAGNOSED 2026-12-05, superseding the load theory)
 
+FINAL RESIDUAL (2026-12-06, post hardening): local back-to-back loops
+run ~15/16 clean; the remaining instance is a silent mid-suite non-zero
+exit of the test binary under sustained local load (no watchdog trigger,
+no crash output, partial coverage lost, gate fails CLOSED - the system
+works). The exitWatcher cleaned-window flake is FIXED (15 s window);
+the timeout test retries environmental early-death. CI (single run per
+push, fresh runner) has never shown either class across every run.
+
 ROOT CAUSE FOUND (2026-12-06, amplified reproduction + spawn trace):
 the residual flap is a load-sensitive fake-subprocess spawn failure in
 the exit watcher's best-effort cleanup chain. The trace proved the fake
