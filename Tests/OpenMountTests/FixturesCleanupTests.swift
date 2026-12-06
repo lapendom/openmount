@@ -42,21 +42,22 @@ struct FixturesCleanupTests {
 
         fx.cleanup()
 
-        // The leak-kill is fire-and-forget (TERM, 0.3 s grace, KILL):
-        // poll until the daemon is gone from the process table.
-        let deadline = Date().addingTimeInterval(3)
+        // The cleanup shell is fire-and-forget (TERM, 0.3 s grace, KILL,
+        // then rm): poll until BOTH the daemon is gone from the process
+        // table and the tree (uchg flags and all) is removed.
+        let deadline = Date().addingTimeInterval(5)
         var gone = false
         while Date() < deadline {
             let probe = try? await Shell.run(
                 URL(fileURLWithPath: "/usr/bin/pgrep"), ["-f", fx.root.path], timeout: 5)
-            if probe?.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true {
+            let daemonGone = probe?.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true
+            let treeGone = !FileManager.default.fileExists(atPath: fx.root.path)
+            if daemonGone && treeGone {
                 gone = true
                 break
             }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
         #expect(gone)
-        // The tree is gone, uchg flags and all.
-        #expect(!FileManager.default.fileExists(atPath: fx.root.path))
     }
 }

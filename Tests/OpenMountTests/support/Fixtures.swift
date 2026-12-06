@@ -84,22 +84,18 @@ struct Fixtures {
     /// deletes the tree. System binaries are called by absolute path so the
     /// SystemBinaries injection cannot redirect these cleanup calls.
     func cleanup() {
-        terminateLeakedProcesses()
-        self.runSystemCommand("/usr/bin/chflags", ["-R", "nouchg", root.path])
+        // Fast path: remove the tree now (the common unlocked case).
         try? FileManager.default.removeItem(at: root)
-    }
-
-    /// Kills processes whose command line references this fixture's root:
-    /// the root embeds a unique UUID, so matches are exact per fixture.
-    /// Stale-mount tests intentionally leave fake rclone daemons running;
-    /// without this they reparent to launchd and accumulate across runs
-    /// (376 leaked daemons once drove the host load average to 108).
-    private func terminateLeakedProcesses() {
-        // Fire-and-forget shell: TERM, a 0.3 s grace, then KILL for any
-        // survivors. Runs entirely in a detached system process so the
-        // main actor is never blocked (a Thread.sleep poll here once
-        // stalled parallel suites for seconds per cleanup).
-        let script = "pids=$(pgrep -f \"\(root.path)\"); [ -n \"$pids\" ] && kill -TERM $pids; sleep 0.3; pids=$(pgrep -f \"\(root.path)\"); [ -n \"$pids\" ] && kill -KILL $pids; exit 0"
+        // Fire-and-forget shell: clear uchg flags, TERM any process whose
+        // command line references this root (the UUID makes matches
+        // exact), 0.3 s grace, KILL survivors, remove what is left. The
+        // heavy work runs in ONE detached system process so the main
+        // actor is never blocked (a synchronous waitUntilExit per
+        // cleanup once stalled parallel suites on the CI runner).
+        // Stale-mount tests intentionally leak fake rclone daemons;
+        // without this they reparent to launchd and accumulate (376
+        // leaked daemons once drove the host load average to 108).
+        let script = "chflags -R nouchg '\''\(root.path)\''\' 2>/dev/null; pids=$(pgrep -f \"\(root.path)\"); [ -n \"$pids\" ] && kill -TERM $pids; sleep 0.3; pids=$(pgrep -f \"\(root.path)\"); [ -n \"$pids\" ] && kill -KILL $pids; rm -rf '\''\(root.path)\''\'; exit 0"
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", script]
@@ -108,22 +104,4 @@ struct Fixtures {
         try? process.run()
     }
 
-    /// Runs a system binary, returning stdout (nil on failure). Cleanup is
-    /// best effort and must never fail an otherwise-passing test.
-    @discardableResult
-    private func runSystemCommand(_ path: String, _ arguments: [String]) -> String? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: path)
-        process.arguments = arguments
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = Pipe()
-        do {
-            try process.run()
-        } catch {
-            return nil
-        }
-        process.waitUntilExit()
-        return String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)
-    }
 }
