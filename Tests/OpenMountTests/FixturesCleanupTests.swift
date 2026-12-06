@@ -14,7 +14,8 @@ import Foundation
 struct FixturesCleanupTests {
 
     @Test func cleanupTerminatesLeakedDaemonsAndRemovesLockedTree() async throws {
-        let fx = Fixtures()
+        var fx = Fixtures()
+        fx.killsLeakedProcessesOnCleanup = true
 
         // A long-lived daemon whose command line references the fixture
         // root, exactly like a fake rclone a stale-mount test leaked.

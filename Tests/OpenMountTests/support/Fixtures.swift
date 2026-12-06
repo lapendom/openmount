@@ -10,6 +10,12 @@ import Foundation
 /// table points here).
 struct Fixtures {
     let root: URL
+    /// Set by tests that intentionally leave fake daemons running at
+    /// teardown (stale-mount and exit-watcher scenarios): cleanup then
+    /// runs the detached leak-kill shell. Default false - running it for
+    /// every test spawned 400+ shells per suite and stalled the 2-core
+    /// CI runner.
+    var killsLeakedProcessesOnCleanup = false
 
     init() {
         root = FileManager.default.temporaryDirectory
@@ -86,6 +92,7 @@ struct Fixtures {
     func cleanup() {
         // Fast path: remove the tree now (the common unlocked case).
         try? FileManager.default.removeItem(at: root)
+        guard killsLeakedProcessesOnCleanup else { return }
         // Fire-and-forget shell: clear uchg flags, TERM any process whose
         // command line references this root (the UUID makes matches
         // exact), 0.3 s grace, KILL survivors, remove what is left. The

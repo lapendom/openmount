@@ -562,7 +562,7 @@ struct MountManagerTests {
 
     @MainActor
     @Test func mountTimesOutAndForceUnmountsAStaleMountThatAppearedLate() async {
-        let fx = Fixtures()
+        var fx = Fixtures()
         defer { fx.cleanup() }
         let drive = makeDrive(fx, name: "Stale Roll")
         // The fake mount table lists the stale entry only once the kill
@@ -570,6 +570,7 @@ struct MountManagerTests {
         // SIGTERM trap: the entry appears exactly when the rollback's own
         // terminate kills the process, strictly before the rollback's
         // isMounted probe. No clocks, no races.
+        fx.killsLeakedProcessesOnCleanup = true
         let (manager, rclone, store) = makeHarness(
             fx,
             mountMode: .hangUntilTerminated,
@@ -841,9 +842,10 @@ struct MountManagerTests {
 
     @MainActor
     @Test func deleteDriveOnABusyMountRefuses() async throws {
-        let fx = Fixtures()
+        var fx = Fixtures()
         defer { fx.cleanup() }
         let drive = makeDrive(fx)
+        fx.killsLeakedProcessesOnCleanup = true
         let (manager, rclone, store) = makeHarness(fx, mountMode: .hangUntilDieFlag, mountPath: drive.mountPath)
         await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
         store.upsert(drive)
@@ -1147,9 +1149,10 @@ struct MountManagerTests {
 
     @MainActor
     @Test func exitWatcherCleansUpAndForceUnmountsWhenRcloneDiesOnItsOwn() async throws {
-        let fx = Fixtures()
+        var fx = Fixtures()
         defer { fx.cleanup() }
         let drive = makeDrive(fx, name: "Self Dying")
+        fx.killsLeakedProcessesOnCleanup = true
         let (manager, rclone, store) = makeHarness(
             fx,
             mountMode: .diesAfterMount(1),
