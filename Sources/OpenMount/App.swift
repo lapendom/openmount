@@ -87,6 +87,7 @@ struct OpenMountApp: App {
             )
         }
         .windowResizability(.contentSize)
+        .defaultPosition(.center)
 
         Window("OpenMount Settings", id: "settings") {
             SettingsView(
@@ -98,11 +99,13 @@ struct OpenMountApp: App {
             )
         }
         .windowResizability(.contentSize)
+        .defaultPosition(.center)
 
         Window("Get Started", id: "onboarding") {
             OnboardingView(dependencies: model.dependencies, mounts: model.mounts)
         }
         .windowResizability(.contentSize)
+        .defaultPosition(.center)
     }
 }
 
@@ -112,6 +115,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // LSUIElement (bundled) / accessory policy (swift run dev mode):
         // menu bar presence without a Dock icon.
         NSApp.setActivationPolicy(.accessory)
+
+        // Multi-display positioning: SwiftUI opens windows on the main
+        // display at cascade origins; on a multi-monitor setup the user
+        // clicks the menu bar icon on whichever display they work on.
+        // Center each utility window on the display under the mouse when
+        // it first becomes key (once per open - later moves are the
+        // user's).
+        positionedWindows = []
+        NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let window = note.object as? NSWindow,
+                  let titles = Self.utilityWindowTitles.first(where: { $0.contains(window.title) }) else { return }
+            _ = titles
+            guard let self, !self.positionedWindows.contains(ObjectIdentifier(window)) else { return }
+            self.positionedWindows.append(ObjectIdentifier(window))
+            Self.centerOnMouseScreen(window)
+        }
         let model = AppModel.shared
         let host = NSHostingController(rootView: MenuBarView(
             store: model.store,
@@ -121,6 +144,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ))
         model.menuBarController = MenuBarController(mounts: model.mounts, popoverContent: host)
         Task { await model.startup() }
+    }
+
+    private var positionedWindows: [ObjectIdentifier] = []
+
+    /// Titles of the app's SwiftUI utility scenes.
+    private static let utilityWindowTitles = [
+        ["New Connection", "OpenMount Settings", "Get Started"],
+    ]
+
+    /// Centers a window on the display that currently holds the mouse
+    /// (the display the user acted from); falls back to the main screen.
+    private static func centerOnMouseScreen(_ window: NSWindow) {
+        let location = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { NSMouseInRect(location, $0.frame, false) }
+            ?? NSScreen.main
+        guard let frame = screen?.visibleFrame else { return }
+        let size = window.frame.size
+        let origin = NSPoint(
+            x: frame.midX - size.width / 2,
+            y: frame.midY - size.height / 2
+        )
+        window.setFrameOrigin(origin)
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
