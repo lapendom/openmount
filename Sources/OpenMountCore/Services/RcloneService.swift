@@ -45,8 +45,10 @@ enum RcloneError: LocalizedError {
         case .connectionFailed(_, let output):
             return "Connection test failed: \(RcloneError.tail(of: output))"
         case .mountProcessDied(let output):
-            let tail = RcloneError.tail(of: output)
-            return "rclone exited before the mount completed.\(tail.isEmpty ? "" : "\n" + tail)"
+            let tail = RcloneError.tail(of: output, lines: 2)
+            return tail.isEmpty
+                ? "rclone exited before the mount completed."
+                : "Mount failed: \(tail)"
         case .mountTimeout(let path):
             return "Timed out waiting for the mount to appear at \(path)."
         case .unexpectedMountState(let message):
@@ -66,11 +68,14 @@ enum RcloneError: LocalizedError {
 struct RcloneRCClient {
     let port: Int
     let credentials: RCCredentials
+    /// Injectable so tests can stub HTTP with a URLProtocol session.
+    let session: URLSession
 
-    init?(port: Int?, credentials: RCCredentials) {
+    init?(port: Int?, credentials: RCCredentials, session: URLSession = .shared) {
         guard let port else { return nil }
         self.port = port
         self.credentials = credentials
+        self.session = session
     }
 
     var baseURL: URL {
@@ -87,7 +92,7 @@ struct RcloneRCClient {
         request.setValue("Basic \(raw.base64EncodedString())", forHTTPHeaderField: "Authorization")
         request.httpBody = Data("{}".utf8)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw RcloneError.rcTransport("Invalid response from rclone rc")
         }
@@ -157,8 +162,12 @@ final class RcloneService: ObservableObject {
     /// passwords, and OAuth tokens.
     let configURL: URL
 
-    init(configURL: URL? = nil) {
+    /// System binary paths (injectable for tests; see SystemBinaries).
+    let binaries: SystemBinaries
+
+    init(configURL: URL? = nil, binaries: SystemBinaries = .live) {
         self.configURL = configURL ?? ConfigStore.defaultDirectory().appendingPathComponent("rclone.conf")
+        self.binaries = binaries
         ensureConfigFile()
     }
 
@@ -273,6 +282,18 @@ final class RcloneService: ObservableObject {
         guard outcome.succeeded else {
             throw RcloneError.connectionFailed(remote: remote, output: outcome.stderr)
         }
+    }
+
+    /// The tail of a failed `lsd` on the remote, for mount failures whose
+    /// log carried no cause (rclone died before logging). Redacted, short.
+    func connectionFailureReason(remote: String) async -> String? {
+        guard let outcome = try? await runRclone(["--config", configURL.path, "lsd", remote, "--max-depth", "1"], timeout: 15),
+              !outcome.succeeded else { return nil }
+        let lines = outcome.stderr
+            .split(separator: "\n", omittingEmptySubsequences: true)
+            .filter { !$0.hasPrefix("Usage:") && !$0.contains("Flags:") && LogRedaction.isSafe(line: String($0)) }
+        guard let last = lines.last else { return nil }
+        return String(last)
     }
 
     /// Best-effort account identity for a configured remote, via rclone's
@@ -422,20 +443,56 @@ final class RcloneService: ObservableObject {
     }
 
     /// Waits until the mount appears in the macOS mount table. Fails fast
-    /// when the process dies first (details land in the caller's log ring
-    /// buffer via the tailed log file).
-    func waitForMount(path: String, process: LiveProcess, timeout: TimeInterval) async throws {
+    /// when the process dies first; the failure carries the REAL rclone
+    /// cause, extracted from the mount's log file (the process stdio is
+    /// null by design - F2 invariant - so the log file is the only
+    /// source). On timeout the log summary is attached too: a mount that
+    /// never appears is almost always an auth/provider error rclone is
+    /// retrying, and the log names it.
+    func waitForMount(path: String, process: LiveProcess, logFile: URL, timeout: TimeInterval) async throws {
         let normalized = Self.normalizeMountPath(path)
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if !process.isRunning {
-                throw RcloneError.mountProcessDied(output: "")
+                throw RcloneError.mountProcessDied(output: Self.failureSummary(fromLog: Self.readLogFile(logFile)))
             }
             if await isMountedRaw(path) { return }
             if await isMountedRaw(normalized) { return }
             try await Task.sleep(nanoseconds: 400_000_000)
         }
-        throw RcloneError.mountTimeout(path: path)
+        let summary = Self.failureSummary(fromLog: Self.readLogFile(logFile))
+        throw RcloneError.unexpectedMountState(
+            "Timed out waiting for the mount to appear at \(path).\(summary.isEmpty ? "" : "\n" + summary)"
+        )
+    }
+
+    /// Reads whatever the mount has written to its log file so far.
+    nonisolated static func readLogFile(_ url: URL) -> String {
+        (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+    }
+
+    /// Extracts the meaningful failure lines from an rclone log: the
+    /// last few ERROR / CRITICAL / fatal lines, timestamps stripped,
+    /// unsafe (token- or paste-shaped) lines dropped. Empty when the
+    /// log carries no error lines.
+    nonisolated static func failureSummary(fromLog log: String, lines: Int = 3) -> String {
+        var kept: [String] = []
+        for rawLine in log.split(separator: "\n", omittingEmptySubsequences: true) {
+            let line = String(rawLine).trimmingCharacters(in: .whitespaces)
+            guard line.contains("ERROR") || line.contains("CRITICAL") || line.contains("Fatal error") else { continue }
+            guard LogRedaction.isSafe(line: line) else { continue }
+            kept.append(Self.stripLogTimestamp(line))
+        }
+        return kept.suffix(lines).joined(separator: "\n")
+    }
+
+    /// `2026/12/01 09:00:01 ERROR : msg` -> `ERROR : msg`.
+    nonisolated static func stripLogTimestamp(_ line: String) -> String {
+        let pattern = "^\\d{4}/\\d{2}/\\d{2} \\d{2}:\\d{2}:\\d{2}\\.?\\d* "
+        if let range = line.range(of: pattern, options: .regularExpression) {
+            return String(line[range.upperBound...])
+        }
+        return line
     }
 
     // MARK: Unmount + mount table
@@ -446,18 +503,38 @@ final class RcloneService: ObservableObject {
     @discardableResult
     func unmountVolume(at path: String, force: Bool) async throws -> String {
         let arguments = force ? ["unmount", "force", path] : ["unmount", path]
-        let outcome = try await Shell.run("/usr/sbin/diskutil", arguments, timeout: 60)
-        if outcome.succeeded {
-            Log.mount.info("Unmounted \(path, privacy: .public) (force: \(force))")
-            return outcome.stdout
+        do {
+            let outcome = try await Shell.run(binaries.diskutil, arguments, timeout: 60)
+            if outcome.succeeded {
+                Log.mount.info("Unmounted \(path, privacy: .public) (force: \(force))")
+                return outcome.stdout
+            }
+            throw RcloneError.unexpectedMountState(
+                "Could not unmount \(path): \(RcloneError.tail(of: outcome.stderr, lines: 2))"
+            )
+        } catch {
+            // D2 escalation ladder: dead-server NFS mounts clear
+            // inconsistently (the recorded probe verdict was P-A: plain
+            // diskutil cleared it in ~8s; behavior varies run to run).
+            // umount -f as the last resort covers the cases where
+            // diskutil cannot. Only escalate on explicit force;
+            // graceful failures surface as busy, not stale.
+            guard force else { throw error }
+            let normalized = Self.normalizeMountPath(path)
+            Log.mount.info("diskutil force failed for \(path, privacy: .public); escalating to umount -f")
+            // diskutil may still be mid-flight; give the ladder a moment.
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            let outcome = try? await Shell.run(binaries.umount, ["-f", normalized], timeout: 15)
+            if let outcome, outcome.succeeded {
+                Log.mount.info("Unmounted \(normalized, privacy: .public) via umount -f escalation")
+                return outcome.stdout
+            }
+            throw error
         }
-        throw RcloneError.unexpectedMountState(
-            "Could not unmount \(path): \(RcloneError.tail(of: outcome.stderr, lines: 2))"
-        )
     }
 
     func mountTable() async -> [MountEntry] {
-        guard let outcome = try? await Shell.run("/sbin/mount", [], timeout: 10) else { return [] }
+        guard let outcome = try? await Shell.run(binaries.mount, [], timeout: 10) else { return [] }
         return Self.parseMountTable(outcome.stdout)
     }
 
@@ -521,7 +598,7 @@ final class RcloneService: ObservableObject {
     func findRclonePids(drive: CloudDrive) async -> [Int32] {
         let signature = Self.processSignature(drive: drive)
         let configPath = configURL.path
-        guard let outcome = try? await Shell.run("/usr/bin/pgrep", ["-fl", "rclone"], timeout: 10) else {
+        guard let outcome = try? await Shell.run(binaries.pgrep, ["-fl", "rclone"], timeout: 10) else {
             return []
         }
         var pids: [Int32] = []

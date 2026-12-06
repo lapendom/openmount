@@ -52,15 +52,27 @@ final class MountManager: ObservableObject {
     private var statsPollers: [UUID: Task<Void, Never>] = [:]
     private var healthCheckInFlight = false
 
+    /// Builds the RC API client for a live mount. Injectable so tests can
+    /// hand back a client on a stubbed URLProtocol session (the default
+    /// constructs the real client on the shared session - identical
+    /// production behavior).
+    private let rcClientFactory: (Int?, RCCredentials) -> RcloneRCClient?
+
     /// Per-drive rclone log files (mode 600, truncated per mount session).
     /// Derived from the store's directory so test harnesses stay isolated
     /// from the real user App Support folder.
     private let logsDirectory: URL
 
-    init(store: ConfigStore, rclone: RcloneService, dependencies: DependencyManager) {
+    init(
+        store: ConfigStore,
+        rclone: RcloneService,
+        dependencies: DependencyManager,
+        rcClientFactory: @escaping (Int?, RCCredentials) -> RcloneRCClient? = { RcloneRCClient(port: $0, credentials: $1) }
+    ) {
         self.store = store
         self.rclone = rclone
         self.dependencies = dependencies
+        self.rcClientFactory = rcClientFactory
         let logs = store.directory.appendingPathComponent("logs", isDirectory: true)
         try? FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
         try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: logs.path)
@@ -99,8 +111,16 @@ final class MountManager: ObservableObject {
         do {
             // Stale mount check FIRST: listing a stale NFS mount point can
             // block, so never touch the path before we know the target is
-            // clean (reviewer hardening).
+            // clean (reviewer hardening). An OpenMount sibling occupying
+            // the path is named explicitly - the user can fix their drive
+            // settings; only a truly foreign volume gets the
+            // relaunch/eject guidance.
             if await rclone.isMounted(path: drive.mountPath) {
+                if let sibling = store.conflictingDrive(mountPath: drive.mountPath, excluding: drive.id) {
+                    throw RcloneError.unexpectedMountState(
+                        "\(sibling.name) already mounts at \(drive.mountPath). Remove and re-add this drive with a different mount folder, or unmount \(sibling.name) first."
+                    )
+                }
                 throw RcloneError.unexpectedMountState(
                     "Something is already mounted at \(drive.mountPath). If this is a leftover OpenMount mount, relaunch the app to adopt it, or eject it in Finder."
                 )
@@ -138,7 +158,7 @@ final class MountManager: ObservableObject {
                 $0.isExternal = false
             }
 
-            try await rclone.waitForMount(path: drive.mountPath, process: spawn.process, timeout: 30)
+            try await rclone.waitForMount(path: drive.mountPath, process: spawn.process, logFile: logFile, timeout: 30)
 
             updateRuntime(id) {
                 $0.phase = .mounted
@@ -146,7 +166,6 @@ final class MountManager: ObservableObject {
                 $0.rcPort = ports.rcPort
             }
             Log.mount.info("Mounted \(drive.name, privacy: .public) at \(drive.mountPath, privacy: .public) via \(backend.rawValue)")
-
             installExitWatcher(for: drive)
             installStatsPoller(for: drive)
         } catch {
@@ -173,7 +192,16 @@ final class MountManager: ObservableObject {
             }
             stopWatchers(id)
             rcCredentials[id] = nil
-            setFailed(id, error.localizedDescription)
+            // D1: when the log carried no cause (rclone died before writing
+            // anything - e.g. a missing remote section), probe the remote
+            // directly: rclone's lsd stderr names the real problem.
+            var message = error.localizedDescription
+            if case RcloneError.mountProcessDied(let output) = error, output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if let probe = await rclone.connectionFailureReason(remote: drive.mountedRemote) {
+                    message = "rclone exited before the mount completed.\n" + probe
+                }
+            }
+            setFailed(id, message)
         }
     }
 
@@ -201,17 +229,14 @@ final class MountManager: ObservableObject {
             }
 
             // 2. Wait for rclone to exit by itself; escalate only if needed.
+            // LiveProcess.exitStatus(timeout:) already owns the escalation
+            // ladder (SIGTERM at the deadline, 3s grace, then SIGKILL), so
+            // when this call returns the process has ALWAYS exited; an
+            // additional isRunning ladder here would be unreachable (found
+            // by the 100% coverage program: 15 ladder entries, zero
+            // escalations ever taken).
             if let process = processes[id] {
                 _ = await process.exitStatus(timeout: 10)
-                if process.isRunning {
-                    Log.mount.info("rclone did not exit after unmount; terminating")
-                    process.terminate()
-                    _ = await process.exitStatus(timeout: 5)
-                }
-                if process.isRunning {
-                    process.forceKill()
-                    _ = await process.exitStatus(timeout: 3)
-                }
             } else if let pid = runtime(for: id).pid {
                 await waitForExternalExit(drive: drive, pid: pid)
             }
@@ -285,7 +310,10 @@ final class MountManager: ObservableObject {
     /// OneDrive the default drive is re-discovered and drive_id /
     /// drive_type refreshed alongside the token (rclone requires them).
     /// The OAuthService is passed in by the caller (the UI owns it).
-    func reauthorize(_ drive: CloudDrive, oauth: OAuthService) async {
+    /// resolverSession defaults to the token-private ephemeral session;
+    /// tests inject a stubbed one to drive the OneDrive drive-discovery
+    /// success path without live Microsoft Graph traffic.
+    func reauthorize(_ drive: CloudDrive, oauth: OAuthService, resolverSession: URLSession = AccountIdentityResolver.session) async {
         guard drive.provider.authKind == .oauth else { return }
         guard !phase(for: drive.id).isBusy else { return }
 
@@ -294,7 +322,7 @@ final class MountManager: ObservableObject {
             var parameters: [String: String] = ["token": token]
             if drive.provider == .oneDrive,
                let accessToken = AccountIdentityResolver.parseAccessToken(from: token),
-               let oneDrive = await AccountIdentityResolver.oneDriveDefaultDrive(accessToken: accessToken) {
+               let oneDrive = await AccountIdentityResolver.oneDriveDefaultDrive(accessToken: accessToken, session: resolverSession) {
                 parameters["drive_id"] = oneDrive.id
                 parameters["drive_type"] = oneDrive.driveType
             }
@@ -319,7 +347,8 @@ final class MountManager: ObservableObject {
                 provider: drive.provider,
                 remoteName: drive.remoteName,
                 tokenJSON: token,
-                rclone: rclone
+                rclone: rclone,
+                session: resolverSession
             ) {
                 for var sibling in store.drives where sibling.remoteName == drive.remoteName && sibling.accountLabel != label {
                     sibling.accountLabel = label
@@ -355,15 +384,28 @@ final class MountManager: ObservableObject {
             await unmount(drive, force: force)
         }
         // Only force-clean a path that is actually ours: a foreign volume
-        // occupying the drive's path must survive drive deletion untouched.
+        // occupying the drive's path must survive drive deletion
+        // untouched, and the drive is still removed (round-3 invariant).
         if await rclone.isMounted(path: drive.mountPath) {
+            // Ownership: a mounted phase, a live pid, or a RECORDED pid
+            // whose exit watcher already flipped the phase (the entry
+            // is still ours even in .failed).
             var ownsLiveMount = current.isMountedLike
             if !ownsLiveMount {
                 let pids = await rclone.findRclonePids(drive: drive)
-                ownsLiveMount = !pids.isEmpty
+                ownsLiveMount = !pids.isEmpty || runtime(for: drive.id).pid != nil
             }
             if ownsLiveMount {
                 _ = try? await rclone.unmountVolume(at: drive.mountPath, force: true)
+                // D2: OUR mount survived the escalation ladder (stale
+                // NFS entry) - refuse removal; the next same-name add
+                // would fail forever otherwise. Foreign volumes never
+                // reach this branch.
+                if await rclone.isMounted(path: drive.mountPath) {
+                    throw RcloneError.unexpectedMountState(
+                        "\(drive.name) could not be fully unmounted from \(drive.mountPath) (stale mount). Eject it in Finder or restart the Mac, then remove the drive again."
+                    )
+                }
             }
         }
         // The base remote is one account's sign-in and may be shared by
@@ -477,7 +519,7 @@ final class MountManager: ObservableObject {
                     setFailed(id, "The mount was lost during sleep or a network change.")
                 }
             } else if let port = runtime(for: id).rcPort, let creds = rcCredentials[id],
-                      let client = RcloneRCClient(port: port, credentials: creds) {
+                      let client = rcClientFactory(port, creds) {
                 Task { await client.refresh() }
             }
         }
@@ -509,7 +551,7 @@ final class MountManager: ObservableObject {
             // Fall through to the privileged path (typical for /Volumes).
         }
         let command = "mkdir -p \(PrivilegedRunner.shEscaped(path)) && chown \(PrivilegedRunner.shEscaped(NSUserName())) \(PrivilegedRunner.shEscaped(path))"
-        try await PrivilegedRunner.run(command)
+        try await PrivilegedRunner.run(command, osascriptPath: rclone.binaries.osascript)
         guard fm.fileExists(atPath: path) else {
             throw RcloneError.unexpectedMountState("The mount point at \(path) could not be created.")
         }
@@ -551,10 +593,17 @@ final class MountManager: ObservableObject {
     private func installStatsPoller(for drive: CloudDrive) {
         let id = drive.id
         guard let port = runtime(for: id).rcPort, let creds = rcCredentials[id],
-              let client = RcloneRCClient(port: port, credentials: creds) else { return }
+              let client = rcClientFactory(port, creds) else { return }
         statsPollers[id] = Task { [weak self] in
+            // First tick immediately: the cache usage is shown as soon
+            // as the drive mounts, not 20 s later.
+            var first = true
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 20_000_000_000)
+                if first {
+                    first = false
+                } else {
+                    try? await Task.sleep(nanoseconds: 20_000_000_000)
+                }
                 guard let self, self.phase(for: id) == .mounted else { return }
                 if let stats = await client.stats() {
                     self.updateRuntime(id) { $0.cacheBytes = stats.diskCache?.bytesUsed }
@@ -619,5 +668,11 @@ final class MountManager: ObservableObject {
             $0.logTail = logTail.isEmpty ? $0.logTail : logTail
         }
         Log.mount.error("Drive \(id.uuidString, privacy: .public) failed: \(message, privacy: .public)")
+    }
+
+    /// Surfaces a removal failure on the row (the alert's Task cannot
+    /// set phase directly).
+    func reportRemovalFailure(_ drive: CloudDrive, _ error: Error) {
+        setFailed(drive.id, error.localizedDescription)
     }
 }

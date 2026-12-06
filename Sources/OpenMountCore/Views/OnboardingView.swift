@@ -4,14 +4,35 @@ import SwiftUI
 /// Homebrew or direct download) and FUSE-T (optional - the default NFS
 /// engine needs no FUSE at all).
 struct OnboardingView: View {
-    @EnvironmentObject var dependencies: DependencyManager
-    @EnvironmentObject var mounts: MountManager
+    @ObservedObject var dependencies: DependencyManager
+    @ObservedObject var mounts: MountManager
     @Environment(\.dismiss) private var dismiss
 
     @State private var rcloneError: String?
     @State private var fuseError: String?
     @State private var rcloneWorking = false
     @State private var fuseWorking = false
+
+    /// The error/working parameters exist for the probe harness: @State
+    /// storage is copy-local for view values rendered outside a SwiftUI
+    /// hierarchy, so button taps alone can never flip these branches in
+    /// tests. Production callers use the defaults, which reproduce the
+    /// previous initial values exactly.
+    init(
+        dependencies: DependencyManager,
+        mounts: MountManager,
+        rcloneError: String? = nil,
+        fuseError: String? = nil,
+        rcloneWorking: Bool = false,
+        fuseWorking: Bool = false
+    ) {
+        self.dependencies = dependencies
+        self.mounts = mounts
+        _rcloneError = State(initialValue: rcloneError)
+        _fuseError = State(initialValue: fuseError)
+        _rcloneWorking = State(initialValue: rcloneWorking)
+        _fuseWorking = State(initialValue: fuseWorking)
+    }
 
     var body: some View {
         VStack(spacing: 0) {

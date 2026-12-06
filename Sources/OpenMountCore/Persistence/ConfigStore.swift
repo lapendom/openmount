@@ -42,6 +42,20 @@ struct ExistingAccount: Identifiable, Equatable {
     var title: String { label ?? firstDriveName ?? remoteName }
 }
 
+/// Mount-point identity: APFS default volumes are case-insensitive and
+/// symlinked paths (/var -> /private/var) denote the same directory, so
+/// path comparisons and uniqueness checks must fold both. Pure and
+/// unit-tested; the resolution mirrors RcloneService.normalizeMountPath
+/// but is safe for non-existent paths (parent resolution).
+enum MountPathKey {
+    /// Case-folded, realpath-resolved, whitespace-trimmed path.
+    static func normalize(_ path: String) -> String {
+        let trimmed = path.trimmingCharacters(in: .whitespaces)
+        let resolved = RcloneService.normalizeMountPath(trimmed)
+        return resolved.precomposedStringWithCanonicalMapping.lowercased()
+    }
+}
+
 /// Application Support persistence: the drive list plus app settings as one
 /// JSON file (atomic writes, mode 600). rclone secrets live separately in
 /// rclone.conf - this file never contains credentials.
@@ -161,13 +175,15 @@ final class ConfigStore: ObservableObject {
         return candidate
     }
 
-    /// Volume name unique among current drives.
+    /// Volume name unique among current drives. Case-insensitive: the
+    /// default APFS volume treats "backup" and "Backup" as the same
+    /// directory, so the taken set folds case.
     func uniqueVolumeName(base: String) -> String {
         let clean = VolumeNameSanitizer.sanitize(base)
         var candidate = clean
         var counter = 2
-        let taken = Set(drives.map(\.name))
-        while taken.contains(candidate) {
+        let taken = Set(drives.map { MountPathKey.normalize($0.name) })
+        while taken.contains(MountPathKey.normalize(candidate)) {
             candidate = "\(clean) \(counter)"
             counter += 1
         }
@@ -181,6 +197,17 @@ final class ConfigStore: ObservableObject {
     /// rclone.conf when that drive is removed.
     func drivesSharingRemote(_ remoteName: String, excluding driveID: UUID) -> [CloudDrive] {
         drives.filter { $0.remoteName == remoteName && $0.id != driveID }
+    }
+
+    /// The drive already mounting at the given path (case-insensitive,
+    /// symlink-resolved), if any. The asking drive never conflicts with
+    /// itself. This is the guard behind duplicate mount paths - a
+    /// collision would make the second drive permanently unmountable.
+    func conflictingDrive(mountPath: String, excluding driveID: UUID) -> CloudDrive? {
+        let key = MountPathKey.normalize(mountPath)
+        return drives.first {
+            $0.id != driveID && MountPathKey.normalize($0.mountPath) == key
+        }
     }
 
     /// Accounts already configured for a provider, in first-use order,

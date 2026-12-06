@@ -1,0 +1,39 @@
+# Local dummy cloud backends for OpenMount development and testing.
+# Runs on the svr1 Docker engine (the default `docker` context on this
+# machine) using the rclone image itself as the server:
+#   - s3:   S3-compatible endpoint, http://100.116.88.76:9000
+#            (rclone serve s3; auth-key openmount/openmount-dev-secret)
+#   - sftp: SFTP server on 100.116.88.76:2222 (user foo / pass pass)
+#
+# Start + seed:  make dev-backend
+# Stop:          make dev-backend-stop
+#
+# The Mac app reaches both over the tailnet address. Wizard values:
+#   S3:  service "S3-compatible", access key "openmount",
+#        secret "openmount-dev-secret", endpoint http://100.116.88.76:9000
+#   SFTP: host 100.116.88.76, port 2222, user foo, password pass
+
+services:
+  s3:
+    image: rclone/rclone:latest
+    container_name: openmount-s3
+    command: serve s3 /data --addr :9000 --auth-key openmount,openmount-dev-secret
+    ports:
+      - "100.116.88.76:9000:9000"
+    volumes:
+      - openmount-s3-data:/data
+    restart: unless-stopped
+
+  sftp:
+    image: rclone/rclone:latest
+    container_name: openmount-sftp
+    command: serve sftp /data --addr :2222 --user foo --pass pass
+    ports:
+      - "100.116.88.76:2222:2222"
+    volumes:
+      - openmount-sftp-data:/data
+    restart: unless-stopped
+
+volumes:
+  openmount-s3-data:
+  openmount-sftp-data:

@@ -30,13 +30,7 @@ enum OAuthError: LocalizedError {
     private static func redactedTail(of output: String, lines: Int = 6) -> String {
         let kept = output
             .split(separator: "\n", omittingEmptySubsequences: true)
-            .filter { line in
-                let lower = line.lowercased()
-                return !lower.contains("access_token")
-                    && !lower.contains("refresh_token")
-                    && !line.hasPrefix("{")
-                    && !line.hasPrefix("--->")
-            }
+            .filter { LogRedaction.isSafe(line: String($0)) }
         return kept.suffix(lines).joined(separator: "\n")
     }
 }
@@ -56,6 +50,16 @@ final class OAuthService: ObservableObject {
     @Published private(set) var phase: Phase = .idle
 
     private var current: LiveProcess?
+    /// System binary paths (injectable for tests; see SystemBinaries).
+    let binaries: SystemBinaries
+
+    init(binaries: SystemBinaries = .live) {
+        self.binaries = binaries
+    }
+    /// Set by cancel() so a process exit WITHOUT a token can be
+    /// classified as an intentional cancel (output-text matching is
+    /// unreliable: a SIGTERM'd rclone often prints nothing at all).
+    private var cancelRequested = false
 
     /// Blocking call: returns the raw token JSON (to be stored via
     /// `rclone config create <name> <type> token=<json>`). Only one
@@ -65,6 +69,7 @@ final class OAuthService: ObservableObject {
     func authorize(provider: ProviderKind, rclone: RcloneService) async throws -> String {
         let binary = try rclone.requireBinary()
         guard current == nil else { throw OAuthError.busy }
+        cancelRequested = false
         // rclone's built-in OAuth client uses a FIXED redirect port
         // (127.0.0.1:53682); an orphaned authorize from a previous app
         // session holds it and every new sign-in dies with
@@ -90,7 +95,7 @@ final class OAuthService: ObservableObject {
         }
 
         guard let token = RcloneService.parseAuthorizeToken(output: output) else {
-            if processWasCancelled(output) {
+            if processWasCancelled(output) || cancelRequested {
                 phase = .failed("Sign-in cancelled.")
                 throw OAuthError.cancelled
             }
@@ -103,6 +108,7 @@ final class OAuthService: ObservableObject {
     }
 
     func cancel() {
+        cancelRequested = true
         current?.terminate()
     }
 
@@ -133,13 +139,13 @@ final class OAuthService: ObservableObject {
     /// sign-in. Live-parented processes are never touched: they belong
     /// to a running app or the user's own terminal.
     func clearOrphanedSignIns(binaryPath: String) async {
-        guard let outcome = try? await Shell.run("/usr/bin/pgrep", ["-fl", "rclone authorize"], timeout: 10) else {
+        guard let outcome = try? await Shell.run(binaries.pgrep, ["-fl", "rclone authorize"], timeout: 10) else {
             return
         }
         for (pid, command) in Self.parseAuthorizeProcessLines(outcome.stdout) {
             guard command.contains(binaryPath), command.contains(" authorize ") || command.hasSuffix(" authorize") else { continue }
             // Orphan check: parent PID 1 means the spawning app is gone.
-            guard let parentOutcome = try? await Shell.run("/bin/ps", ["-o", "ppid=", "-p", String(pid)], timeout: 5) else { continue }
+            guard let parentOutcome = try? await Shell.run(binaries.ps, ["-o", "ppid=", "-p", String(pid)], timeout: 5) else { continue }
             let ppid = parentOutcome.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
             guard ppid == "1" else { continue }
             Log.app.info("Clearing orphaned sign-in process \(pid)")
@@ -191,30 +197,37 @@ enum AccountIdentityResolver {
     /// Ephemeral session: no on-disk cache, no persistent storage - the
     /// bearer token (request header) and the response (the email) must
     /// never be written anywhere; rclone.conf stays their only home.
-    private static let session: URLSession = {
+    /// Internal (not private) so callers can default to it while tests
+    /// inject a stubbed session.
+    static let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = requestTimeout
         return URLSession(configuration: configuration)
     }()
 
     /// Full resolution chain for the wizard's account step.
-    static func resolve(provider: ProviderKind, remoteName: String?, tokenJSON: String?, rclone: RcloneService) async -> String? {
+    static func resolve(
+        provider: ProviderKind,
+        remoteName: String?,
+        tokenJSON: String?,
+        rclone: RcloneService,
+        session: URLSession = AccountIdentityResolver.session
+    ) async -> String? {
         if let remoteName, let identity = await rclone.configUserInfo(remote: remoteName + ":") {
             return identity.label
         }
-        guard provider.authKind == .oauth,
-              let accessToken = parseAccessToken(from: tokenJSON ?? "") else {
-            return nil
-        }
         switch provider {
-        case .googleDrive:
-            return await googleEmail(accessToken: accessToken)
-        case .dropbox:
-            return await dropboxEmail(accessToken: accessToken)
-        case .oneDrive:
-            return microsoftEmail(fromAccessToken: accessToken)
         case .s3, .sftp:
             return nil
+        case .googleDrive:
+            guard let accessToken = parseAccessToken(from: tokenJSON ?? "") else { return nil }
+            return await googleEmail(accessToken: accessToken, session: session)
+        case .dropbox:
+            guard let accessToken = parseAccessToken(from: tokenJSON ?? "") else { return nil }
+            return await dropboxEmail(accessToken: accessToken, session: session)
+        case .oneDrive:
+            guard let accessToken = parseAccessToken(from: tokenJSON ?? "") else { return nil }
+            return microsoftEmail(fromAccessToken: accessToken)
         }
     }
 
@@ -279,8 +292,9 @@ enum AccountIdentityResolver {
     /// Looks up the account's default drive so the remote can store
     /// drive_id + drive_type (without them rclone's onedrive backend
     /// refuses to mount). Returns nil on any failure; the caller treats
-    /// that as a hard sign-in error with a retry.
-    static func oneDriveDefaultDrive(accessToken: String) async -> OneDriveDrive? {
+    /// that as a hard sign-in error with a retry. Session injectable for
+    /// tests (default: the token-private ephemeral session).
+    static func oneDriveDefaultDrive(accessToken: String, session: URLSession = AccountIdentityResolver.session) async -> OneDriveDrive? {
         var request = URLRequest(url: oneDriveDriveURL)
         request.timeoutInterval = requestTimeout
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
@@ -306,7 +320,7 @@ enum AccountIdentityResolver {
 
     // MARK: Provider lookups (thin; failures are silent)
 
-    private static func googleEmail(accessToken: String) async -> String? {
+    static func googleEmail(accessToken: String, session: URLSession = AccountIdentityResolver.session) async -> String? {
         var request = URLRequest(url: googleAboutURL)
         request.timeoutInterval = requestTimeout
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
@@ -318,7 +332,7 @@ enum AccountIdentityResolver {
         return googleEmail(from: data)
     }
 
-    private static func dropboxEmail(accessToken: String) async -> String? {
+    static func dropboxEmail(accessToken: String, session: URLSession = AccountIdentityResolver.session) async -> String? {
         var request = URLRequest(url: dropboxAccountURL)
         request.timeoutInterval = requestTimeout
         request.httpMethod = "POST"

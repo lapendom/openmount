@@ -4,13 +4,22 @@ import ServiceManagement
 /// Launch-at-login via SMAppService (macOS 13+). Per-drive auto-mount is
 /// handled at app launch (mountDrivesFlaggedForLogin), so the login item
 /// only needs to start the app.
+///
+/// The system service is wrapped in a protocol so tests can drive the
+/// state machine without registering a real login item.
 @MainActor
 final class LoginItemManager: ObservableObject {
     @Published private(set) var enabled = false
     @Published private(set) var statusDescription = "Off"
 
+    private let service: LoginItemManaging
+
+    init(service: LoginItemManaging = SystemLoginItemService()) {
+        self.service = service
+    }
+
     func refresh() {
-        let status = SMAppService.mainApp.status
+        let status = service.currentStatus()
         enabled = status == .enabled
         statusDescription = Self.describe(status)
     }
@@ -18,9 +27,9 @@ final class LoginItemManager: ObservableObject {
     func setEnabled(_ on: Bool) async throws {
         do {
             if on {
-                try await SMAppService.mainApp.register()
+                try await service.register()
             } else {
-                try await SMAppService.mainApp.unregister()
+                try await service.unregister()
             }
         } catch {
             refresh()
@@ -29,7 +38,7 @@ final class LoginItemManager: ObservableObject {
         refresh()
     }
 
-    private static func describe(_ status: SMAppService.Status) -> String {
+    static func describe(_ status: SMAppService.Status) -> String {
         switch status {
         case .enabled:
             return "Active - OpenMount starts at login"
@@ -42,5 +51,28 @@ final class LoginItemManager: ObservableObject {
         @unknown default:
             return "Unknown"
         }
+    }
+}
+
+/// System boundary: register/unregister the app's login item. Fakes are
+/// injected by tests (LoginItemManaging).
+protocol LoginItemManaging {
+    func currentStatus() -> SMAppService.Status
+    func register() async throws
+    func unregister() async throws
+}
+
+/// The real SMAppService-backed implementation.
+struct SystemLoginItemService: LoginItemManaging {
+    func currentStatus() -> SMAppService.Status {
+        SMAppService.mainApp.status
+    }
+
+    func register() async throws {
+        try await SMAppService.mainApp.register()
+    }
+
+    func unregister() async throws {
+        try await SMAppService.mainApp.unregister()
     }
 }

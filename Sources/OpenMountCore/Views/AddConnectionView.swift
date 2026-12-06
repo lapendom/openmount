@@ -54,6 +54,10 @@ struct WizardState {
     /// sign-in, and the wizard never creates or deletes it. Several
     /// drives may share one section.
     var reusedRemoteName: String?
+    /// True when the picked reuse target's rclone section is missing
+    /// (config wiped, hand-edited, or a partial restore): the drive
+    /// could never mount, so re-signing in is required to recreate it.
+    var reuseMissingSection = false
     /// A remote created earlier in this run whose account material
     /// changed underneath (re-sign-in, provider switch, credential
     /// edit); the next ensureRemoteCreated deletes it before creating a
@@ -134,6 +138,7 @@ struct WizardState {
 enum WizardError: LocalizedError {
     case noToken
     case oneDriveDiscovery
+    case missingRemoteSection(name: String)
     case providerChanged(signedIn: ProviderKind, current: ProviderKind)
     case validation(String)
 
@@ -143,6 +148,8 @@ enum WizardError: LocalizedError {
             return "Sign in first - the OAuth token is missing."
         case .oneDriveDiscovery:
             return "Could not look up your OneDrive drive (the connection needs it). Check the network, then sign in again."
+        case .missingRemoteSection(let name):
+            return "The connection \"\(name)\" is missing from rclone.conf. Sign in again to recreate it, then retry."
         case .providerChanged(let signedIn, let current):
             return "You signed in with \(signedIn.displayName), but the wizard now targets \(current.displayName). Start the \(current.displayName) sign-in again."
         case .validation(let message):
@@ -164,12 +171,21 @@ enum TestState: Equatable {
 /// mount options -> optional rclone crypt overlay -> test and save. No
 /// terminal required.
 struct AddConnectionView: View {
-    @EnvironmentObject var store: ConfigStore
-    @EnvironmentObject var mounts: MountManager
-    @EnvironmentObject var rclone: RcloneService
-    @EnvironmentObject var oauth: OAuthService
-    @EnvironmentObject var dependencies: DependencyManager
+    @ObservedObject var store: ConfigStore
+    @ObservedObject var mounts: MountManager
+    @ObservedObject var rclone: RcloneService
+    @ObservedObject var oauth: OAuthService
+    /// Session for the OneDrive drive discovery (tests inject a stubbed
+    /// transport; production keeps the token-private ephemeral default).
+    let resolverSession: URLSession
+    @ObservedObject var dependencies: DependencyManager
     @Environment(\.dismiss) private var dismiss
+
+    /// Test seam for the private-key file picker: NSOpenPanel.runModal
+    /// blocks a headless probe process forever, so tests inject a closure
+    /// returning a fixture URL instead (same doctrine as SystemBinaries).
+    /// Production callers get the real panel via the init default.
+    var pickKeyFile: () -> URL?
 
     @State private var state = WizardState()
     @State private var oauthRunning = false
@@ -181,6 +197,49 @@ struct AddConnectionView: View {
     /// a remote for a wizard the user has already closed (it would
     /// leave an orphan section holding a live token).
     @State private var cancelled = false
+    /// The sign-in completion phase shown on the account step (D4: the
+    /// post-browser work is silent otherwise).
+    @State private var finishing: String?
+
+    /// The state parameters exist for the probe harness (same approach
+    /// as OnboardingView): @State storage is copy-local for view values
+    /// rendered outside a SwiftUI hierarchy, so tests construct the view
+    /// at each interesting state and assert its content instead of
+    /// tapping into one. The defaults reproduce the previous initial
+    /// values exactly.
+    init(
+        store: ConfigStore,
+        mounts: MountManager,
+        rclone: RcloneService,
+        oauth: OAuthService,
+        dependencies: DependencyManager,
+        resolverSession: URLSession = AccountIdentityResolver.session,
+        state: WizardState = WizardState(),
+        oauthRunning: Bool = false,
+        testState: TestState = .notRun,
+        errorMessage: String? = nil,
+        saved: Bool = false,
+        working: Bool = false,
+        cancelled: Bool = false,
+        finishing: String? = nil,
+        pickKeyFile: (() -> URL?)? = nil
+    ) {
+        self.store = store
+        self.mounts = mounts
+        self.rclone = rclone
+        self.oauth = oauth
+        self.dependencies = dependencies
+        self.resolverSession = resolverSession
+        _state = State(initialValue: state)
+        _oauthRunning = State(initialValue: oauthRunning)
+        _testState = State(initialValue: testState)
+        _errorMessage = State(initialValue: errorMessage)
+        _saved = State(initialValue: saved)
+        _working = State(initialValue: working)
+        _cancelled = State(initialValue: cancelled)
+        _finishing = State(initialValue: finishing)
+        self.pickKeyFile = pickKeyFile ?? Self.runKeyFilePanel
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -275,11 +334,13 @@ struct AddConnectionView: View {
         case .provider:
             return true
         case .account:
+            if state.reuseMissingSection { return false }
             if state.provider.authKind == .oauth {
                 return (state.reusedRemoteName != nil || state.oauthToken != nil) && !oauthRunning
             }
             return state.reusedRemoteName != nil || missingRequiredFields.isEmpty
         case .options:
+            if mountPathCollisionMessage != nil { return false }
             return VolumeNameSanitizer.sanitize(effectiveVolumeName) != "Drive" || !state.volumeName.isEmpty
         case .encryption:
             if state.cryptEnabled {
@@ -290,6 +351,24 @@ struct AddConnectionView: View {
         case .review:
             return true
         }
+    }
+
+    /// The drive whose mount path collides with this wizard's effective
+    /// mount path (custom or default), if any. A duplicate path would
+    /// make the new drive permanently unmountable - it is blocked here,
+    /// before anything is saved.
+    private var mountPathCollisionMessage: String? {
+        let path = effectiveMountPath
+        guard let conflict = store.conflictingDrive(mountPath: path, excluding: UUID()) else { return nil }
+        return "\(conflict.name) already mounts at \(path). Choose a different folder or drive name."
+    }
+
+    /// The mount path this wizard run will actually use.
+    private var effectiveMountPath: String {
+        if state.useCustomMountPath, !state.customMountPath.trimmingCharacters(in: .whitespaces).isEmpty {
+            return state.customMountPath.trimmingCharacters(in: .whitespaces)
+        }
+        return "/Volumes/\(store.uniqueVolumeName(base: effectiveVolumeName))"
     }
 
     private var effectiveVolumeName: String {
@@ -334,10 +413,25 @@ struct AddConnectionView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 accountPicker
-                if state.isReusingAccount {
-                    Label(reuseConfirmationText, systemImage: "checkmark.circle.fill")
-                        .foregroundColor(.green)
-                        .font(.callout)
+                if let finishing {
+                    // D4: the post-browser work (remote creation, account
+                    // identification) is silent otherwise; the user sees a
+                    // green "Signed in" with Continue disabled for seconds.
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(finishing).font(.callout).foregroundColor(.secondary)
+                    }
+                } else if state.isReusingAccount {
+                    if state.reuseMissingSection {
+                        Label("This account's connection is missing from rclone.conf (the config may have been reset or restored). Sign in again to recreate it - then pick the account.", systemImage: "exclamationmark.triangle")
+                            .font(.caption)
+                            .foregroundColor(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Label(reuseConfirmationText, systemImage: "checkmark.circle.fill")
+                            .foregroundColor(.green)
+                            .font(.callout)
+                    }
                 } else if state.provider.authKind == .oauth {
                     OAuthPane(
                         provider: state.provider,
@@ -368,9 +462,9 @@ struct AddConnectionView: View {
                 footnote: "Pick a saved sign-in to add another drive without authorizing again, or add a new one."
             ) {
                 Picker("", selection: reuseSelection) {
-                    Text(newAccountTitle).tag("")
+                    PickerOption(title: newAccountTitle, value: "")
                     ForEach(accounts) { account in
-                        Text(accountPickerTitle(account)).tag(account.remoteName)
+                        PickerOption(title: accountPickerTitle(account), value: account.remoteName)
                     }
                 }
                 .pickerStyle(.menu)
@@ -400,6 +494,7 @@ struct AddConnectionView: View {
             set: { selection in
                 state.invalidateCreatedRemote()
                 testState = .notRun
+                state.reuseMissingSection = false
                 if selection.isEmpty {
                     state.reusedRemoteName = nil
                     state.accountLabel = nil
@@ -408,6 +503,13 @@ struct AddConnectionView: View {
                     let account = store.existingAccounts(for: state.provider)
                         .first { $0.remoteName == selection }
                     state.accountLabel = account?.label
+                    // The picker's account list comes from config.json;
+                    // the rclone section can be missing after a wipe or
+                    // partial restore. Verify before trusting the reuse.
+                    let name = selection
+                    Task { @MainActor in
+                        state.reuseMissingSection = !(await rclone.remoteExists(name: name))
+                    }
                 }
             }
         )
@@ -467,8 +569,8 @@ struct AddConnectionView: View {
                             }
                         }
                     )) {
-                        Text("AWS S3").tag(true)
-                        Text("S3-compatible (Wasabi, MinIO, ...)").tag(false)
+                        PickerOption(title: "AWS S3", value: true)
+                        PickerOption(title: "S3-compatible (Wasabi, MinIO, ...)", value: false)
                     }
                     .pickerStyle(.menu)
                     .frame(width: 280)
@@ -477,8 +579,8 @@ struct AddConnectionView: View {
             }
 
             ForEach(state.provider.fields) { field in
-                LabeledRow(field.title) {
-                    credentialField(field)
+                CredentialFieldRow(field: field, value: binding(field.key)) {
+                    chooseKeyFile(for: field)
                 }
             }
 
@@ -491,31 +593,6 @@ struct AddConnectionView: View {
                 Text("Tip: if you use ssh-agent, password and key file can stay empty.")
                     .font(.caption)
                     .foregroundColor(.secondary)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func credentialField(_ field: ProviderField) -> some View {
-        switch field.kind {
-        case .text:
-            TextField(field.placeholder, text: binding(field.key))
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 300)
-        case .secret:
-            SecureField(field.placeholder, text: binding(field.key))
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 300)
-        case .number:
-            TextField(field.placeholder, text: binding(field.key))
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 100)
-        case .path:
-            HStack {
-                TextField(field.placeholder, text: binding(field.key))
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 220)
-                Button("Browse") { chooseKeyFile(for: field) }
             }
         }
     }
@@ -535,15 +612,28 @@ struct AddConnectionView: View {
     }
 
     private func chooseKeyFile(for field: ProviderField) {
+        if let url = pickKeyFile() {
+            state.credentials[field.key] = url.path
+            invalidateInputs()
+        }
+    }
+
+    /// The real file picker, isolated from the flow above so tests can
+    /// stub it out (runModal cannot run in a headless probe process).
+    static func runKeyFilePanel() -> URL? {
+        let panel = keyFilePanel()
+        guard panel.runModal() == .OK else { return nil }
+        return panel.url
+    }
+
+    /// Panel construction is headless-testable; only runModal blocks.
+    static func keyFilePanel() -> NSOpenPanel {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.prompt = "Choose"
-        if panel.runModal() == .OK, let url = panel.url {
-            state.credentials[field.key] = url.path
-            invalidateInputs()
-        }
+        return panel
     }
 
     /// Any change to the material a remote would be created from
@@ -588,8 +678,9 @@ struct AddConnectionView: View {
                 // the token is discarded so the account step cannot
                 // continue with a remote that can never mount.
                 if signingInProvider == .oneDrive {
+                    finishing = "Looking up your OneDrive drive ..."
                     guard let accessToken = AccountIdentityResolver.parseAccessToken(from: token),
-                          let drive = await AccountIdentityResolver.oneDriveDefaultDrive(accessToken: accessToken) else {
+                          let drive = await AccountIdentityResolver.oneDriveDefaultDrive(accessToken: accessToken, session: resolverSession) else {
                         state.oauthToken = nil
                         throw WizardError.oneDriveDiscovery
                     }
@@ -599,17 +690,32 @@ struct AddConnectionView: View {
                 // Create the remote immediately so the account can be
                 // identified right after sign-in - the user must see
                 // which account the browser actually picked.
+                finishing = "Saving the sign-in ..."
                 let remoteName = try await ensureRemoteCreated()
+                // A cancel DURING the creation (the onDisappear cleanup
+                // already ran with a nil name) must not leave the freshly
+                // created section as an orphan holding a live token.
+                if cancelled {
+                    try? await rclone.configDelete(name: remoteName)
+                    return
+                }
+
+                finishing = "Identifying the account ..."
                 state.accountLabel = await AccountIdentityResolver.resolve(
                     provider: state.provider,
                     remoteName: remoteName,
                     tokenJSON: token,
-                    rclone: rclone
+                    rclone: rclone,
+                    session: resolverSession
                 )
+            } catch OAuthError.cancelled {
+                // Intentional cancel (Cancel sign-in button, provider
+                // switch): not an error, never an alert.
             } catch {
                 errorMessage = error.localizedDescription
             }
             oauthRunning = false
+            finishing = nil
         }
     }
 
@@ -628,7 +734,7 @@ struct AddConnectionView: View {
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 240)
                 }
-                LabeledRow("Custom mount path", footnote: "Leave off to mount under /Volumes (first mount asks for your Mac password once).") {
+                LabeledRow("Custom mount path", footnote: customPathFootnote) {
                     HStack {
                         Toggle("", isOn: $state.useCustomMountPath)
                             .toggleStyle(.checkbox)
@@ -639,10 +745,15 @@ struct AddConnectionView: View {
                             .disabled(!state.useCustomMountPath)
                     }
                 }
+                if let collision = mountPathCollisionMessage {
+                    Label(collision, systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                }
                 LabeledRow("Mount engine", footnote: state.backend.explanation) {
                     Picker("", selection: $state.backend) {
                         ForEach(MountBackend.allCases) { backend in
-                            Text(backend.displayName).tag(backend)
+                            PickerOption(title: backend.displayName, value: backend)
                         }
                     }
                     .pickerStyle(.menu)
@@ -656,7 +767,7 @@ struct AddConnectionView: View {
                 LabeledRow("Streaming preset (VFS cache)", footnote: selectedModeExplanation) {
                     Picker("", selection: $state.vfs.cacheMode) {
                         ForEach(VFSMode.allCases) { mode in
-                            Text(mode.displayName).tag(mode)
+                            PickerOption(title: mode.displayName, value: mode)
                         }
                     }
                     .pickerStyle(.segmented)
@@ -704,11 +815,12 @@ struct AddConnectionView: View {
         state.vfs.cacheMode.explanation
     }
 
+    private var customPathFootnote: String {
+        "Leave off to mount under /Volumes (first mount asks for your Mac password once)."
+    }
+
     private var mountPathPreview: String {
-        if state.useCustomMountPath, !state.customMountPath.isEmpty {
-            return state.customMountPath
-        }
-        return "/Volumes/\(store.uniqueVolumeName(base: effectiveVolumeName))"
+        effectiveMountPath
     }
 
     // MARK: Step 4 - encryption
@@ -723,7 +835,7 @@ struct AddConnectionView: View {
                             LabeledRow("File name handling", footnote: "How file names appear in the cloud.") {
                                 Picker("", selection: $state.cryptFilenameEncryption) {
                                     ForEach(FilenameEncryption.allCases) { mode in
-                                        Text(mode.displayName).tag(mode)
+                                        PickerOption(title: mode.displayName, value: mode)
                                     }
                                 }
                                 .pickerStyle(.menu)
@@ -869,13 +981,60 @@ struct AddConnectionView: View {
         defer { working = false }
         do {
             let remoteName = try await ensureRemoteCreated()
-            // Test through the subfolder the drive will actually mount,
-            // so a mistyped folder fails here instead of at mount time.
-            try await rclone.testConnection(remote: remoteName + ":" + (sanitizedWizardRemotePath ?? ""))
+            // D9: with encryption enabled, test through the overlay the
+            // drive will actually mount - a wrong password shows up
+            // here instead of as a broken drive after save.
+            let testRemote: String
+            if state.cryptEnabled {
+                let overlay = try await ensureCryptOverlayCreated(baseRemoteName: remoteName)
+                testRemote = overlay + ":"
+            } else {
+                testRemote = remoteName + ":" + (sanitizedWizardRemotePath ?? "")
+            }
+            try await rclone.testConnection(remote: testRemote)
             testState = .passed
         } catch {
             testState = .failed(cleanError(error))
         }
+    }
+
+    /// Creates (idempotently by NAME, always fresh by CONTENT) the crypt
+    /// overlay section for this wizard run, used by BOTH Test Connection
+    /// and save() so the test exercises exactly what will be mounted
+    /// (D9). The name is allocated once and kept stable (the drive
+    /// stores it; cancel-cleanup needs it), but the section is REBUILT
+    /// from live wizard state on every call - a password or folder
+    /// change after a Test Connection must not leave the drive mounting
+    /// the OLD overlay. The subfolder lives inside the overlay: the
+    /// crypt section wraps base:subpath, the drive mounts the overlay
+    /// itself.
+    private func ensureCryptOverlayCreated(baseRemoteName: String) async throws -> String {
+        let overlayName = state.createdCryptRemoteName ?? store.uniqueCryptRemoteName(remoteName: baseRemoteName)
+        let basePath = baseRemoteName + ":" + (sanitizedWizardRemotePath ?? "")
+        var cryptParameters: [String: String] = [
+            "remote": basePath,
+            "filename_encryption": state.cryptFilenameEncryption.rawValue,
+            "directory_name_encryption": state.cryptDirectoryNames ? "true" : "false",
+        ]
+        cryptParameters["password"] = try await rclone.obscure(state.cryptPassword)
+        if state.cryptUseSalt, !state.cryptSalt.isEmpty {
+            cryptParameters["password2"] = try await rclone.obscure(state.cryptSalt)
+        }
+        // Always delete-then-create: the section may exist from an
+        // earlier Test Connection with STALE parameters (reviewer
+        // finding: password/folder changes after a test must not leave
+        // the saved drive mounting the old overlay).
+        if await rclone.remoteExists(name: overlayName) {
+            try await rclone.configDelete(name: overlayName)
+        }
+        try await rclone.configCreate(
+            name: overlayName,
+            type: "crypt",
+            parameters: cryptParameters,
+            obscure: true
+        )
+        state.createdCryptRemoteName = overlayName
+        return overlayName
     }
 
     private func save() async {
@@ -883,48 +1042,23 @@ struct AddConnectionView: View {
         defer { working = false }
         do {
             let remoteName = try await ensureRemoteCreated()
-
-            var crypt: CryptSettings?
-            var cryptSectionName: String?
-            if state.cryptEnabled {
-                crypt = CryptSettings(
-                    filenameEncryption: state.cryptFilenameEncryption,
-                    directoryNameEncryption: state.cryptDirectoryNames,
-                    usesFilenameSalt: state.cryptUseSalt && !state.cryptSalt.isEmpty
-                )
-                // The subfolder lives inside the overlay: the crypt
-                // section wraps base:subpath, the drive mounts the
-                // overlay itself.
-                let basePath = remoteName + ":" + (sanitizedWizardRemotePath ?? "")
-                var cryptParameters: [String: String] = [
-                    "remote": basePath,
-                    "filename_encryption": state.cryptFilenameEncryption.rawValue,
-                    "directory_name_encryption": state.cryptDirectoryNames ? "true" : "false",
-                ]
-                cryptParameters["password"] = try await rclone.obscure(state.cryptPassword)
-                if state.cryptUseSalt, !state.cryptSalt.isEmpty {
-                    cryptParameters["password2"] = try await rclone.obscure(state.cryptSalt)
-                }
-                // One overlay section per drive: the drive stores the name,
-                // so a second encrypted drive on the same account remote
-                // never overwrites this one's overlay.
-                let overlayName = store.uniqueCryptRemoteName(remoteName: remoteName)
-                try await rclone.configCreate(
-                    name: overlayName,
-                    type: "crypt",
-                    parameters: cryptParameters,
-                    obscure: true
-                )
-                state.createdCryptRemoteName = overlayName
-                cryptSectionName = overlayName
-            }
-
+            let cryptSectionName = state.cryptEnabled ? try await ensureCryptOverlayCreated(baseRemoteName: remoteName) : nil
+            let crypt = state.cryptEnabled ? CryptSettings(
+                filenameEncryption: state.cryptFilenameEncryption,
+                directoryNameEncryption: state.cryptDirectoryNames,
+                usesFilenameSalt: state.cryptUseSalt && !state.cryptSalt.isEmpty
+            ) : nil
             let volumeName = store.uniqueVolumeName(base: effectiveVolumeName)
             let mountPath: String
             if state.useCustomMountPath, !state.customMountPath.trimmingCharacters(in: .whitespaces).isEmpty {
                 mountPath = state.customMountPath.trimmingCharacters(in: .whitespaces)
             } else {
                 mountPath = "/Volumes/\(volumeName)"
+            }
+            // Defensive re-check (the options step already blocks this;
+            // external state could have changed since).
+            if let conflict = store.conflictingDrive(mountPath: mountPath, excluding: UUID()) {
+                throw WizardError.validation("\(conflict.name) already mounts at \(mountPath). Choose a different folder or drive name.")
             }
 
             var drive = CloudDrive(name: volumeName, remoteName: remoteName, provider: state.provider, mountPath: mountPath)
@@ -961,7 +1095,15 @@ struct AddConnectionView: View {
     /// and never created or deleted here.
     private func ensureRemoteCreated() async throws -> String {
         try await deleteStaleRemote()
-        if let reused = state.reusedRemoteName { return reused }
+        if let reused = state.reusedRemoteName {
+            // The reuse path never creates sections: if the picked
+            // account's section is gone, refuse (the account step
+            // already warns; this is the save/test-time hard guard).
+            guard await rclone.remoteExists(name: reused) else {
+                throw WizardError.missingRemoteSection(name: reused)
+            }
+            return reused
+        }
         if let existing = state.createdRemoteName { return existing }
         let remoteName = store.uniqueRemoteName(base: effectiveVolumeName)
 
@@ -1041,6 +1183,56 @@ struct AddConnectionView: View {
         let message = error.localizedDescription
         // rclone failures echo the command; strip the config path noise.
         return message.replacingOccurrences(of: rclone.configURL.path, with: "rclone.conf")
+    }
+}
+
+// MARK: - Probe-named wizard rows
+
+/// One labeled credential form row. Named as its own struct so the probe
+/// harness can invoke the form's ForEach content closure with an exact
+/// type (mirror descent does not call content closures; see ViewProbe).
+struct CredentialFieldRow: View {
+    let field: ProviderField
+    let value: Binding<String>
+    let chooseKeyFile: () -> Void
+
+    var body: some View {
+        LabeledRow(field.title) {
+            switch field.kind {
+            case .text:
+                TextField(field.placeholder, text: value)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 300)
+            case .secret:
+                SecureField(field.placeholder, text: value)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 300)
+            case .number:
+                TextField(field.placeholder, text: value)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 100)
+            case .path:
+                HStack {
+                    TextField(field.placeholder, text: value)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 220)
+                    Button("Browse") { chooseKeyFile() }
+                }
+            }
+        }
+    }
+}
+
+/// Tagged menu option for the wizard's pickers. Named as its own struct
+/// for the same probe reason as CredentialFieldRow: inline
+/// Text(...).tag(...) rows materialize as private SwiftUI wrapper types
+/// no test module can spell.
+struct PickerOption<Kind: Hashable>: View {
+    let title: String
+    let value: Kind
+
+    var body: some View {
+        Text(title).tag(value)
     }
 }
 

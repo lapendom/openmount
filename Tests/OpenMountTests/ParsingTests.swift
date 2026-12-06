@@ -251,6 +251,58 @@ struct ParsingTests {
         #expect(!OAuthService.outputIndicatesPortConflict(""))
     }
 
+    // MARK: mount failure summaries (D1: real causes in row messages)
+
+    @Test func failureSummaryExtractsErrorLines() {
+        let log = """
+        2026/12/01 09:00:00 INFO  : vfs cache: cleaned: objects 0
+        2026/12/01 09:00:01 ERROR : mount helper error: mount failed
+        2026/12/01 09:00:01 CRITICAL: Failed to create file system "never:": didn't find section in config file
+        2026/12/01 09:00:02 NOTICE: something else
+        """
+        let summary = RcloneService.failureSummary(fromLog: log)
+        #expect(summary.contains("mount helper error"))
+        #expect(summary.contains("didn't find section"))
+        #expect(!summary.contains("INFO"))
+        #expect(!summary.contains("2026/"))  // timestamps stripped
+    }
+
+    @Test func failureSummaryRedactsUnsafeLines() {
+        let log = """
+        2026/12/01 09:00:00 ERROR : token {"access_token":"secretish"} rejected
+        2026/12/01 09:00:01 ERROR : connection refused
+        """
+        let summary = RcloneService.failureSummary(fromLog: log)
+        #expect(!summary.contains("access_token"))
+        #expect(summary.contains("connection refused"))
+    }
+
+    @Test func failureSummaryKeepsOnlyTheLastLines() {
+        var lines: [String] = []
+        for i in 1...6 {
+            lines.append("2026/12/01 09:00:0\(i) ERROR : failure number \(i)")
+        }
+        let summary = RcloneService.failureSummary(fromLog: lines.joined(separator: "\n"))
+        #expect(summary.contains("failure number 4"))
+        #expect(summary.contains("failure number 6"))
+        #expect(!summary.contains("failure number 1"))
+    }
+
+    // MARK: log redaction (shaped-only password matching)
+
+    @Test func logRedactionKeepsAuthMethodTextButRedactsSecrets() {
+        // rclone's SSH auth failure names the attempted methods - the
+        // cause a user NEEDS to see; only value-shaped secrets go.
+        #expect(LogRedaction.isSafe(line: "2026/12/01 ERROR : ssh: attempted methods [none password]"))
+        #expect(LogRedaction.isSafe(line: "ERROR: invalid_grant: refresh token expired"))
+        // Value-shaped secrets are redacted.
+        #expect(!LogRedaction.isSafe(line: "ERROR: password=hunter2 rejected"))
+        #expect(!LogRedaction.isSafe(line: "ERROR: password: hunter2 rejected"))
+        #expect(!LogRedaction.isSafe(line: "{\"password\":\"secret\"}"))
+        #expect(!LogRedaction.isSafe(line: "access_token=ya29.abc"))
+        #expect(!LogRedaction.isSafe(line: "--->"))
+    }
+
     // MARK: OneDrive drive discovery (required, not best-effort)
 
     @Test func parseOneDriveDriveFromMeDriveResponse() {

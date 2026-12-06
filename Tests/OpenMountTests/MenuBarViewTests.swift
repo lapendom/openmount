@@ -1,0 +1,503 @@
+import Testing
+import Foundation
+import SwiftUI
+
+#if canImport(OpenMount)
+@testable import OpenMount
+#endif
+
+/// MenuBarView and DriveRow rendering coverage (constructor-injected,
+/// probed as plain values). Dependency states are driven through real
+/// DependencyManager flows against fake binaries; mount/unmount flows
+/// run against fake diskutil/mount binaries in fixture temp roots.
+@MainActor
+@Suite
+struct MenuBarViewTests {
+
+    // MARK: - Helpers
+
+    private func waitFor(_ timeout: TimeInterval = 60, _ condition: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() && Date() < deadline {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+    }
+
+    private func isFailed(_ state: DependencyManager.State) -> Bool {
+        if case .failed = state { return true }
+        return false
+    }
+
+    /// ViewProbe.textString reports verbatim Texts (runtime strings) as
+    /// ""; this helper also extracts the verbatim content so drive and
+    /// provider names are assertable.
+    private func displayString(_ text: Text) -> String {
+        let key = ViewProbe.textString(text)
+        if !key.isEmpty { return key }
+        for child in Mirror(reflecting: text).children where child.label == "storage" {
+            for inner in Mirror(reflecting: child.value).children where inner.label == "verbatim" {
+                return inner.value as? String ?? ""
+            }
+        }
+        return key
+    }
+
+    private func allTexts(in view: Any) -> [String] {
+        ViewProbe.findAll(view, of: Text.self).map(displayString)
+    }
+
+    /// First stored closure named childLabel on the first node whose type
+    /// name has nodePrefix, anywhere in the Mirror tree. Used to invoke
+    /// deferred modifier closures (tap gestures, sheet content) that the
+    /// hierarchy would otherwise call only on real interaction.
+    private func findClosure(in value: Any, nodePrefix: String, childLabel: String) -> Any? {
+        let typeName = String(describing: type(of: value))
+        if typeName.hasPrefix(nodePrefix) {
+            for child in Mirror(reflecting: value).children where child.label == childLabel {
+                return child.value
+            }
+        }
+        for child in Mirror(reflecting: value).children {
+            if let found = findClosure(in: child.value, nodePrefix: nodePrefix, childLabel: childLabel) {
+                return found
+            }
+        }
+        return nil
+    }
+
+    private func makeWorld(_ fx: Fixtures, binaries: SystemBinaries? = nil) -> (
+        store: ConfigStore, mounts: MountManager, dependencies: DependencyManager,
+        oauth: OAuthService
+    ) {
+        let table = binaries ?? fx.fakeBinaries([:])
+        let store = ConfigStore(directory: fx.root)
+        let rclone = RcloneService(
+            configURL: fx.root.appendingPathComponent("rclone.conf"),
+            binaries: table
+        )
+        let dependencies = DependencyManager(directory: fx.root, binaries: table)
+        let mounts = MountManager(store: store, rclone: rclone, dependencies: dependencies)
+        return (store, mounts, dependencies, OAuthService(binaries: table))
+    }
+
+    private func makeDrive(_ fx: Fixtures, name: String = "Test Drive") -> CloudDrive {
+        CloudDrive(
+            name: name,
+            remoteName: "gdrive",
+            provider: .googleDrive,
+            mountPath: fx.root.appendingPathComponent(name).path
+        )
+    }
+
+    /// rclone found with a version: refresh() resolves rcloneState to ok.
+    private func okDependencies(_ fx: Fixtures) async -> DependencyManager {
+        let dependencies = DependencyManager(
+            directory: fx.root,
+            binaries: fx.fakeBinaries(["rclone": "#!/bin/bash\necho 'rclone v1.2.3'\n"])
+        )
+        await dependencies.refresh()
+        return dependencies
+    }
+
+    /// rclone absent: refresh() resolves rcloneState to missing.
+    private func missingDependencies(_ fx: Fixtures) async -> DependencyManager {
+        let dependencies = DependencyManager(directory: fx.root, binaries: fx.fakeBinaries([:]))
+        await dependencies.refresh()
+        return dependencies
+    }
+
+    /// Homebrew install with a brew binary that fails: setRcloneFailed
+    /// turns rcloneState into .failed (a MISSING brew also lands in the
+    /// failed state since the brewNotFound fix).
+    private func failedDependencies(_ fx: Fixtures) async -> DependencyManager {
+        let dependencies = DependencyManager(
+            directory: fx.root,
+            binaries: fx.fakeBinaries(["brew": "#!/bin/bash\necho 'brew: command failed' >&2\nexit 1"])
+        )
+        let task = Task { try? await dependencies.installRcloneViaHomebrew() }
+        await waitFor { isFailed(dependencies.rcloneState) }
+        await task.value
+        return dependencies
+    }
+
+    private func makeRow(
+        _ fx: Fixtures,
+        world: (store: ConfigStore, mounts: MountManager, dependencies: DependencyManager, oauth: OAuthService),
+        drive: CloudDrive,
+        runtime: DriveRuntime
+    ) -> DriveRow {
+        DriveRow(
+            drive: drive,
+            runtime: runtime,
+            store: world.store,
+            mounts: world.mounts,
+            oauth: world.oauth
+        )
+    }
+
+    // MARK: - MenuBarView body branches
+
+    @Test func headerRendersAndTapsWindowButtons() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let world = makeWorld(fx)
+        let view = MenuBarView(
+            store: world.store, mounts: world.mounts, dependencies: world.dependencies,
+            oauth: world.oauth
+        )
+        let symbols = ViewProbe.imageSymbols(in: view.body)
+        #expect(symbols.contains("plus"))
+        #expect(symbols.contains("gearshape"))
+        #expect(symbols.contains("exclamationmark.triangle.fill"))
+
+        // The first two buttons are the header window buttons (Image
+        // labels, so no text). Their openWindow calls are safe no-ops
+        // outside a scene.
+        let buttons = ViewProbe.buttons(in: view.body)
+        #expect(buttons.count >= 2)
+        buttons[0].tap()
+        buttons[1].tap()
+    }
+
+    @Test func failedRcloneStateShowsErrorBanner() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let world = makeWorld(fx)
+        let dependencies = await failedDependencies(fx)
+        let view = MenuBarView(
+            store: world.store, mounts: world.mounts, dependencies: dependencies,
+            oauth: world.oauth
+        )
+        let texts = allTexts(in: view.body)
+        #expect(texts.contains("rclone problem: Install failed: brew: command failed"))
+        #expect(ViewProbe.imageSymbols(in: view.body).contains("exclamationmark.triangle"))
+        // The error banner replaces the generic dependency banner.
+        #expect(!texts.contains("rclone is not installed"))
+    }
+
+    @Test func missingRcloneShowsDependencyBanner() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let world = makeWorld(fx)
+        let dependencies = await missingDependencies(fx)
+        let view = MenuBarView(
+            store: world.store, mounts: world.mounts, dependencies: dependencies,
+            oauth: world.oauth
+        )
+        let texts = allTexts(in: view.body)
+        #expect(texts.contains("rclone is not installed"))
+        let getStarted = ViewProbe.buttons(in: view.body).first { $0.labelText == "Get Started" }
+        getStarted?.tap()
+    }
+
+    @Test func offlineNetworkBannerShowsWhenNetworkDown() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let world = makeWorld(fx)
+        world.mounts.handleNetworkChange(online: false)
+        let view = MenuBarView(
+            store: world.store, mounts: world.mounts, dependencies: world.dependencies,
+            oauth: world.oauth
+        )
+        let texts = allTexts(in: view.body)
+        #expect(texts.contains("Network offline - drives may be unresponsive"))
+        #expect(ViewProbe.imageSymbols(in: view.body).contains("wifi.slash"))
+    }
+
+    @Test func emptyStateRendersWhenNoDrives() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let world = makeWorld(fx)
+        let dependencies = await okDependencies(fx)
+        let view = MenuBarView(
+            store: world.store, mounts: world.mounts, dependencies: dependencies,
+            oauth: world.oauth
+        )
+        let texts = allTexts(in: view.body)
+        #expect(texts.contains("No cloud drives yet"))
+        #expect(texts.contains("Mount Google Drive, OneDrive, Dropbox, S3 or SFTP as a volume on your Mac."))
+        let add = ViewProbe.buttons(in: view.body).first { $0.labelText == "Add Connection" }
+        add?.tap()
+    }
+
+    @Test func driveListRendersRowsAndFooterCounts() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let world = makeWorld(fx)
+        let dependencies = await okDependencies(fx)
+        world.store.upsert(makeDrive(fx, name: "Drive One"))
+        world.store.upsert(makeDrive(fx, name: "Drive Two"))
+        let view = MenuBarView(
+            store: world.store, mounts: world.mounts, dependencies: dependencies,
+            oauth: world.oauth
+        )
+        let texts = allTexts(in: view.body)
+        #expect(texts.contains("0/2 mounted"))
+        #expect(!texts.contains("No cloud drives yet"))
+
+        // Eject All with nothing mounted is a no-op that completes fast.
+        let eject = ViewProbe.buttons(in: view.body).first { $0.labelText == "Eject All" }
+        eject?.tap()
+        try? await Task.sleep(nanoseconds: 100_000_000)
+
+        let settings = ViewProbe.buttons(in: view.body).first { $0.labelText == "Settings" }
+        settings?.tap()
+
+        // The Quit button must exist but is never tapped here: NSApp
+        // terminate would end the probe process (see coverage notes).
+        #expect(ViewProbe.buttons(in: view.body).contains { $0.labelText == "Quit" })
+    }
+
+    @Test func footerCountsMountedDrives() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let world = makeWorld(fx)
+        let dependencies = await okDependencies(fx)
+        world.store.upsert(makeDrive(fx, name: "Only Drive"))
+        let view = MenuBarView(
+            store: world.store, mounts: world.mounts, dependencies: dependencies,
+            oauth: world.oauth
+        )
+        #expect(allTexts(in: view.body).contains("0/1 mounted"))
+    }
+
+    @Test func driveRowContentMaterializesRowAndSeparator() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let world = makeWorld(fx)
+        let dependencies = await okDependencies(fx)
+        let first = makeDrive(fx, name: "Drive One")
+        let last = makeDrive(fx, name: "Drive Two")
+        world.store.upsert(first)
+        world.store.upsert(last)
+        let view = MenuBarView(
+            store: world.store, mounts: world.mounts, dependencies: dependencies,
+            oauth: world.oauth
+        )
+        // The ForEach content is stored deferred; materialize it through
+        // the probe (invokes the row closure per drive, the way layout
+        // would) and directly.
+        let rows = ViewProbe.forEachRows(
+            in: view.body,
+            data: [CloudDrive].self,
+            id: UUID.self,
+            as: TupleView<(DriveRow, RowDivider)>.self
+        )
+        #expect(rows.count == 2)
+        let direct = ViewProbe.findAll(view.driveRowContent(for: first), of: DriveRow.self).first
+        #expect(direct != nil)
+        #expect(ViewProbe.findAll(view.driveRowContent(for: first), of: RowDivider.self).count == 1)
+        #expect(ViewProbe.findAll(view.driveRowContent(for: last), of: RowDivider.self).count == 1)
+
+        // RowDivider's own conditional body: renders the padded divider
+        // only when shown.
+        let shown = ViewProbe.findAll(RowDivider(shown: true).body, of: Divider.self)
+        #expect(shown.count == 1)
+        #expect(ViewProbe.findAll(RowDivider(shown: false).body, of: Divider.self).isEmpty)
+    }
+
+    // MARK: - DriveRow
+
+    @Test func driveRowRendersPlainUnmountedDrive() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let world = makeWorld(fx)
+        let drive = makeDrive(fx)
+        let row = makeRow(fx, world: world, drive: drive, runtime: DriveRuntime())
+        let texts = allTexts(in: row.body)
+        #expect(texts.contains("Test Drive"))
+        // DriveStatusText and ProviderIcon are custom subviews: their
+        // bodies are opaque to the probe, but their VALUES sit eagerly in
+        // the row tree, so probe them directly.
+        #expect(allTexts(in: row.body).contains("Test Drive"))
+        let statusTexts = ViewProbe.findAll(row.body, of: DriveStatusText.self)
+            .flatMap { allTexts(in: $0.body) }
+        #expect(statusTexts == ["Unmounted"])
+        let icons = ViewProbe.findAll(row.body, of: ProviderIcon.self)
+        #expect(icons.count == 1)
+        #expect(ViewProbe.imageSymbols(in: icons[0].body) == ["externaldrive.badge.icloud"])
+        #expect(!texts.contains("RO"))
+
+        // The context menu (evaluated eagerly during render) exposes the
+        // unmounted OAuth actions plus the alert content.
+        let labels = ViewProbe.buttons(in: row.body).compactMap(\.labelText)
+        #expect(labels.contains("Open in Finder"))
+        #expect(labels.contains("Fix sign-in..."))
+        #expect(labels.contains("Remove Drive..."))
+        #expect(labels.contains("Remove"))
+        #expect(labels.contains("Cancel"))
+    }
+
+    @Test func driveRowShowsCryptReadOnlyAccountAndRemotePath() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let world = makeWorld(fx)
+        var drive = makeDrive(fx, name: "Vault")
+        drive.crypt = CryptSettings()
+        drive.readOnly = true
+        drive.accountLabel = "user@example.com"
+        drive.remotePath = "/Photos"
+        let row = makeRow(fx, world: world, drive: drive, runtime: DriveRuntime())
+        let texts = allTexts(in: row.body)
+        #expect(texts.contains("Vault"))
+        #expect(texts.contains("RO"))
+        #expect(texts.contains("user@example.com"))
+        #expect(texts.contains("Photos"))
+        #expect(ViewProbe.imageSymbols(in: row.body).contains("lock"))
+    }
+
+    @Test func driveRowMountedShowsCacheTextOnlyWhenEnabled() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let world = makeWorld(fx)
+        var runtime = DriveRuntime(phase: .mounted, backend: .nfs)
+        runtime.cacheBytes = 5_242_880
+        let row = makeRow(fx, world: world, drive: makeDrive(fx), runtime: runtime)
+        #expect(allTexts(in: row.body).contains { $0.hasPrefix("VFS cache") && $0.contains("MB") })
+
+        world.store.settings.showCacheUsage = false
+        let textsOff = allTexts(in: row.body)
+        #expect(!textsOff.contains { $0.hasPrefix("VFS cache") })
+
+        // The tap gesture (deferred closure) opens Finder only while
+        // mounted; invoking it is safe on a missing mount path.
+        if let action = findClosure(in: row.body, nodePrefix: "TapGestureModifier", childLabel: "action")
+            as? () -> Void {
+            action()
+        }
+    }
+
+    @Test func driveRowBusyPhasesShowProgressInsteadOfToggle() {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let world = makeWorld(fx)
+        for phase in [MountPhase.mounting, .unmounting] {
+            let row = makeRow(fx, world: world, drive: makeDrive(fx), runtime: DriveRuntime(phase: phase))
+            let body = row.body
+            #expect(ViewProbe.progressLabels(in: body).contains(""))
+            #expect(ViewProbe.toggleLabels(in: body).isEmpty)
+            #expect(row.mountToggle.wrappedValue == false)
+        }
+    }
+
+    @Test func driveRowFailedStateShowsErrorAndLogSheetContent() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let world = makeWorld(fx)
+        let row = makeRow(
+            fx, world: world, drive: makeDrive(fx),
+            runtime: DriveRuntime(phase: .failed("disk error"))
+        )
+        let statusTexts = ViewProbe.findAll(row.body, of: DriveStatusText.self)
+            .flatMap { allTexts(in: $0.body) }
+        #expect(statusTexts == ["Error: disk error"])
+
+        let showLog = ViewProbe.buttons(in: row.body).first { $0.labelText == "Show Error Log" }
+        showLog?.tap()
+
+        // The sheet content closure is stored deferred; extract and run
+        // it the way the presented sheet would.
+        let sheetContent = findClosure(
+            in: row.body, nodePrefix: "SheetPresentationModifier<LogSheet", childLabel: "sheetContent"
+        ) as? () -> LogSheet
+        let sheet = sheetContent?()
+        let sheetTexts = sheet.map { allTexts(in: $0.body) } ?? []
+        #expect(sheetTexts.contains("rclone log - Test Drive"))
+    }
+
+    @Test func driveRowToggleSetDrivesTheMountFlow() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let world = makeWorld(fx)
+        let drive = makeDrive(fx)
+        let row = makeRow(fx, world: world, drive: drive, runtime: DriveRuntime())
+
+        // get: not mounted; set: routes through mounts.toggle, and with a
+        // binary-less rclone the mount fails fast into .failed.
+        #expect(row.mountToggle.wrappedValue == false)
+        row.mountToggle.wrappedValue = true
+        await waitFor { world.mounts.phase(for: drive.id).isFailure }
+        #expect(world.mounts.phase(for: drive.id).isFailure)
+    }
+
+    @Test func driveRowFixSignInRunsReauthorize() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let world = makeWorld(fx)
+        let drive = makeDrive(fx)
+        let row = makeRow(fx, world: world, drive: drive, runtime: DriveRuntime())
+        let fix = ViewProbe.buttons(in: row.body).first { $0.labelText == "Fix sign-in..." }
+        fix?.tap()
+        // reauthorize fails fast: no rclone binary to run the flow with.
+        await waitFor { world.mounts.phase(for: drive.id).isFailure }
+        #expect(world.mounts.phase(for: drive.id).isFailure)
+    }
+
+    @Test func driveRowMountedContextActionsRun() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let diskutil = """
+        #!/bin/bash
+        echo "Unmounted fine"
+        """
+        let binaries = fx.fakeBinaries([
+            "diskutil": diskutil,
+            "mount": "#!/bin/bash\nexit 0",
+        ])
+        let world = makeWorld(fx, binaries: binaries)
+        let drive = makeDrive(fx)
+        var runtime = DriveRuntime(phase: .mounted, backend: .nfs)
+        runtime.pid = 4_000_001
+        let row = makeRow(fx, world: world, drive: drive, runtime: runtime)
+
+        #expect(row.mountToggle.wrappedValue == true)
+        let buttons = ViewProbe.buttons(in: row.body)
+        #expect(buttons.contains { $0.labelText == "Force Unmount" })
+        #expect(!buttons.contains { $0.labelText == "Fix sign-in..." })
+
+        buttons.first { $0.labelText == "Force Unmount" }?.tap()
+        await waitFor { world.mounts.phase(for: drive.id) == .unmounted }
+        #expect(world.mounts.phase(for: drive.id) == .unmounted)
+
+        // Open in Finder on a missing path is a harmless no-op; the
+        // remove button only flips local @State.
+        ViewProbe.buttons(in: row.body).first { $0.labelText == "Open in Finder" }?.tap()
+        ViewProbe.buttons(in: row.body).first { $0.labelText == "Remove Drive..." }?.tap()
+    }
+
+    @Test func driveRowRemoveAlertSurfacesDeletionFailure() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let world = makeWorld(fx)
+        let drive = makeDrive(fx)
+        world.store.upsert(drive)
+        let row = makeRow(fx, world: world, drive: drive, runtime: DriveRuntime())
+        #expect(allTexts(in: row.body).contains { $0.contains("This deletes the connection settings") })
+
+        let remove = ViewProbe.buttons(in: row.body).first { $0.labelText == "Remove" }
+        remove?.tap()
+        // deleteDrive without an rclone binary throws; the row surfaces
+        // the real reason via reportRemovalFailure.
+        await waitFor { world.mounts.phase(for: drive.id).isFailure }
+        #expect(world.mounts.phase(for: drive.id).isFailure)
+        #expect(world.store.drives.contains { $0.id == drive.id })
+
+        let cancel = ViewProbe.buttons(in: row.body).first { $0.labelText == "Cancel" }
+        cancel?.tap()
+    }
+
+    @Test func driveRowRemoveAlertMentionsSharedAccountSiblings() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let world = makeWorld(fx)
+        let first = makeDrive(fx, name: "Drive One")
+        let sibling = makeDrive(fx, name: "Drive Two")
+        world.store.upsert(first)
+        world.store.upsert(sibling)
+        // Both drives share remote "gdrive": removing one must tell the
+        // user the account's sign-in survives.
+        let row = makeRow(fx, world: world, drive: first, runtime: DriveRuntime())
+        let texts = allTexts(in: row.body)
+        #expect(texts.contains { $0.contains("Only this drive is removed") && $0.contains("1 other drive") })
+    }
+}

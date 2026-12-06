@@ -5,11 +5,24 @@ import AppKit
 /// (Open in Finder, Eject All, Settings, Quit), dependency and network
 /// banners, and error surfacing with the rclone log.
 struct MenuBarView: View {
-    @EnvironmentObject var store: ConfigStore
-    @EnvironmentObject var mounts: MountManager
-    @EnvironmentObject var dependencies: DependencyManager
-    @EnvironmentObject var loginItem: LoginItemManager
+    @ObservedObject var store: ConfigStore
+    @ObservedObject var mounts: MountManager
+    @ObservedObject var dependencies: DependencyManager
+    /// Passed through to DriveRow (Fix sign-in flow). Read-only here.
+    let oauth: OAuthService
     @Environment(\.openWindow) private var openWindow
+
+    init(
+        store: ConfigStore,
+        mounts: MountManager,
+        dependencies: DependencyManager,
+        oauth: OAuthService
+    ) {
+        self.store = store
+        self.mounts = mounts
+        self.dependencies = dependencies
+        self.oauth = oauth
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -95,14 +108,26 @@ struct MenuBarView: View {
         ScrollView {
             VStack(spacing: 0) {
                 ForEach(store.drives) { drive in
-                    DriveRow(drive: drive, runtime: mounts.runtime(for: drive.id))
-                    if drive.id != store.drives.last?.id {
-                        Divider().padding(.horizontal, 12)
-                    }
+                    driveRowContent(for: drive)
                 }
             }
         }
         .frame(maxHeight: 420)
+    }
+
+    /// One drive row plus its separator (all rows but the last). Internal
+    /// so the probe harness can materialize the deferred ForEach content;
+    /// RowDivider keeps the content tuple's type nameable from tests.
+    @ViewBuilder
+    func driveRowContent(for drive: CloudDrive) -> some View {
+        DriveRow(
+            drive: drive,
+            runtime: mounts.runtime(for: drive.id),
+            store: store,
+            mounts: mounts,
+            oauth: oauth
+        )
+        RowDivider(shown: drive.id != store.drives.last?.id)
     }
 
     private var emptyState: some View {
@@ -159,11 +184,25 @@ struct DriveRow: View {
     let drive: CloudDrive
     let runtime: DriveRuntime
 
-    @EnvironmentObject var store: ConfigStore
-    @EnvironmentObject var mounts: MountManager
-    @EnvironmentObject var oauth: OAuthService
+    @ObservedObject var store: ConfigStore
+    @ObservedObject var mounts: MountManager
+    @ObservedObject var oauth: OAuthService
     @State private var showLog = false
     @State private var confirmRemoval = false
+
+    init(
+        drive: CloudDrive,
+        runtime: DriveRuntime,
+        store: ConfigStore,
+        mounts: MountManager,
+        oauth: OAuthService
+    ) {
+        self.drive = drive
+        self.runtime = runtime
+        self.store = store
+        self.mounts = mounts
+        self.oauth = oauth
+    }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -248,12 +287,20 @@ struct DriveRow: View {
             .disabled(runtime.phase == .mounted || runtime.phase.isBusy)
         }
         .sheet(isPresented: $showLog) {
-            LogSheet(drive: drive, runtime: runtime)
+            LogSheet(drive: drive, runtime: runtime, mounts: mounts)
         }
         .alert("Remove \(drive.name)?", isPresented: $confirmRemoval) {
             Button("Remove", role: .destructive) {
                 Task {
-                    try? await mounts.deleteDrive(drive, force: true)
+                    do {
+                        try await mounts.deleteDrive(drive, force: true)
+                    } catch {
+                        // Surface the real reason (stale mount, busy
+                        // mount) instead of silently keeping the drive.
+                        await MainActor.run {
+                            mounts.reportRemovalFailure(drive, error)
+                        }
+                    }
                 }
             }
             Button("Cancel", role: .cancel) {}
@@ -267,19 +314,39 @@ struct DriveRow: View {
         }
     }
 
+    /// The row's mount toggle binding. Internal so the probe harness can
+    /// exercise the set direction (SwiftUI only reads it during render;
+    /// a switch flip calls set, which toggles the mount).
+    var mountToggle: Binding<Bool> {
+        Binding(
+            get: { runtime.phase == .mounted },
+            set: { _ in mounts.toggle(drive) }
+        )
+    }
+
     @ViewBuilder
-    private var control: some View {
+    var control: some View {
         if runtime.phase.isBusy {
             ProgressView()
                 .controlSize(.small)
         } else {
-            Toggle("", isOn: Binding(
-                get: { runtime.phase == .mounted },
-                set: { _ in mounts.toggle(drive) }
-            ))
+            Toggle("", isOn: mountToggle)
             .toggleStyle(.switch)
             .controlSize(.mini)
             .labelsHidden()
+        }
+    }
+}
+
+/// Horizontal separator between drive rows (all rows but the last).
+/// Its own view type keeps the drive list's ForEach content tuple
+/// nameable for the probe harness.
+struct RowDivider: View {
+    let shown: Bool
+
+    var body: some View {
+        if shown {
+            Divider().padding(.horizontal, 12)
         }
     }
 }

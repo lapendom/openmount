@@ -71,18 +71,6 @@ final class AppModel {
     }
 }
 
-extension View {
-    /// Injects every service object the views depend on.
-    func openMountEnvironment(_ model: AppModel) -> some View {
-        environmentObject(model.store)
-            .environmentObject(model.mounts)
-            .environmentObject(model.dependencies)
-            .environmentObject(model.rclone)
-            .environmentObject(model.oauth)
-            .environmentObject(model.loginItem)
-    }
-}
-
 @main
 struct OpenMountApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
@@ -90,20 +78,29 @@ struct OpenMountApp: App {
 
     var body: some Scene {
         Window("New Connection", id: "add-connection") {
-            AddConnectionView()
-                .openMountEnvironment(model)
+            AddConnectionView(
+                store: model.store,
+                mounts: model.mounts,
+                rclone: model.rclone,
+                oauth: model.oauth,
+                dependencies: model.dependencies
+            )
         }
         .windowResizability(.contentSize)
 
         Window("OpenMount Settings", id: "settings") {
-            SettingsView()
-                .openMountEnvironment(model)
+            SettingsView(
+                store: model.store,
+                dependencies: model.dependencies,
+                mounts: model.mounts,
+                loginItem: model.loginItem,
+                rclone: model.rclone
+            )
         }
         .windowResizability(.contentSize)
 
         Window("Get Started", id: "onboarding") {
-            OnboardingView()
-                .openMountEnvironment(model)
+            OnboardingView(dependencies: model.dependencies, mounts: model.mounts)
         }
         .windowResizability(.contentSize)
     }
@@ -116,7 +113,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // menu bar presence without a Dock icon.
         NSApp.setActivationPolicy(.accessory)
         let model = AppModel.shared
-        let host = NSHostingController(rootView: MenuBarView().openMountEnvironment(model))
+        let host = NSHostingController(rootView: MenuBarView(
+            store: model.store,
+            mounts: model.mounts,
+            dependencies: model.dependencies,
+            oauth: model.oauth
+        ))
         model.menuBarController = MenuBarController(mounts: model.mounts, popoverContent: host)
         Task { await model.startup() }
     }

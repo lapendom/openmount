@@ -82,8 +82,14 @@ struct DriveStatusText: View {
 struct LogSheet: View {
     let drive: CloudDrive
     let runtime: DriveRuntime
-    @EnvironmentObject var mounts: MountManager
+    @ObservedObject var mounts: MountManager
     @Environment(\.dismiss) private var dismiss
+
+    init(drive: CloudDrive, runtime: DriveRuntime, mounts: MountManager) {
+        self.drive = drive
+        self.runtime = runtime
+        self.mounts = mounts
+    }
 
     var body: some View {
         VStack(spacing: 0) {

@@ -113,6 +113,44 @@ final class ConfigStoreTests {
         #expect(store.uniqueVolumeName(base: "Backup") == "Backup 2")
     }
 
+    @Test func uniqueVolumeNameIsCaseInsensitive() {
+        let directory = makeTempDirectory()
+        let store = ConfigStore(directory: directory)
+
+        let drive = CloudDrive(name: "Backup", remoteName: "backup", provider: .sftp, mountPath: "/Volumes/Backup")
+        store.upsert(drive)
+
+        // APFS default volumes are case-insensitive: "backup" is taken.
+        #expect(store.uniqueVolumeName(base: "backup") == "backup 2")
+        #expect(store.uniqueVolumeName(base: "BACKUP") == "BACKUP 2")
+    }
+
+    @Test func conflictingDriveMatchesCaseAndResolvedPaths() {
+        let directory = makeTempDirectory()
+        let store = ConfigStore(directory: directory)
+
+        // A drive mounted under /private/var (the realpath of /var on
+        // every macOS).
+        let drive = CloudDrive(name: "D", remoteName: "d", provider: .sftp, mountPath: "/private/var/tmp/om-dup")
+        store.upsert(drive)
+
+        // The same path typed through the /var symlink collides.
+        let asking = UUID()
+        #expect(store.conflictingDrive(mountPath: "/var/tmp/om-dup", excluding: asking)?.id == drive.id)
+        // Case-insensitive collision.
+        #expect(store.conflictingDrive(mountPath: "/PRIVATE/VAR/TMP/OM-DUP", excluding: asking)?.id == drive.id)
+        // A genuinely different path does not.
+        #expect(store.conflictingDrive(mountPath: "/var/tmp/other", excluding: asking) == nil)
+        // The drive itself never conflicts with its own path.
+        #expect(store.conflictingDrive(mountPath: drive.mountPath, excluding: drive.id) == nil)
+    }
+
+    @Test func mountPathKeyFoldsCaseAndResolves() {
+        #expect(MountPathKey.normalize("/Volumes/Google Drive") == MountPathKey.normalize("/volumes/google drive"))
+        #expect(MountPathKey.normalize("/private/var/tmp/x") == MountPathKey.normalize("/var/tmp/x"))
+        #expect(MountPathKey.normalize("/Volumes/A") != MountPathKey.normalize("/Volumes/B"))
+    }
+
     @Test func removeDrive() {
         let directory = makeTempDirectory()
         let store = ConfigStore(directory: directory)

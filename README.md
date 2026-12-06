@@ -285,19 +285,42 @@ OpenMount requires macOS 13. Current rclone releases require macOS 12+.
 ```bash
 git clone https://github.com/sulthonzh/openmount.git
 cd openmount
-make test   # 79 tests: mount command contract (incl. subfolder mounts,
-            # per-drive cache dir), output parsers (validated against real
-            # rclone 1.68 output), config store round-trip and migration,
-            # shared-remote account queries, wizard state (stale-remote
-            # invalidation, reuse, labels, provider-switch token guard,
-            # OneDrive drive discovery), process engine (spawn,
-            # timeout-kill, streaming), privilege-escaping contract,
-            # argv-signature pid matching, re-auth config update contract
-swift test  # canonical SwiftPM path (Xcode 16+ / healthy toolchains)
+make test             # full suite: logic, services against fake binaries,
+                      # and SwiftUI views through the ViewProbe inspector
+make test-coverage    # suite + per-file coverage table
+swift test            # canonical SwiftPM path (Xcode 16+ / healthy toolchains)
 ```
 
-For the full end-to-end pipeline check (real rclone, real mount/unmount
-cycle through the app's own MountManager): `./scripts/e2e.sh`. See
+### Testing model
+
+The suite runs the ENTIRE OpenMountCore module under a ratcheting line
+coverage gate: `scripts/test.sh` instruments with LLVM coverage and
+`scripts/check-coverage.sh` fails the run below the threshold in
+`scripts/coverage-threshold.txt` (the target is 100% of instrumentable
+lines). Three tiers:
+
+1. **Logic** (models, parsers, command builders, state machines) as pure
+   Swift Testing suites.
+2. **Services** against hermetic fakes: a `SystemBinaries` path table
+   points `Shell` at scripted fake `rclone`/`diskutil`/`pgrep`
+   executables under a temp root (real processes, scripted behavior, no
+   real mounts, no `/Volumes`), and HTTP goes through an injected
+   `URLSession` stubbed with `URLProtocol`.
+3. **Views** through `ViewProbe` (`Tests/OpenMountTests/support/`), a
+   Mirror-based SwiftUI inspector: it traverses rendered view bodies,
+   asserts texts, labels, control states and ForEach rows, and invokes
+   button actions for real.
+
+Lines that cannot execute in a headless test process (real SMAppService
+mutations, popover presentation, `NSApp.terminate`, race windows) are
+listed in `scripts/coverage-exclusions.txt` with a written justification
+per entry (target 0, cap 55 range-lines - ranges may absorb covered guard lines for cross-toolchain attribution; the audited set and audit notes are in the file).
+
+Unit tests verify our code against scripted boundaries; they do not prove
+real rclone, real NFS/FUSE mounts, or real OAuth providers. That stays
+with the end-to-end pipeline: for the full check (real rclone, real
+mount/unmount cycle through the app's own MountManager) run
+`./scripts/e2e.sh`, and see
 [docs/security-review.md](docs/security-review.md) for the independent
 adversarial review this implementation passed.
 
@@ -307,7 +330,9 @@ Project layout:
 Package.swift            SwiftPM manifest (Xcode / working SwiftPM)
 Makefile                 build, test, app bundle, install
 scripts/build.sh         direct swiftc build (SwiftPM-free fallback)
-scripts/test.sh          Swift Testing runner (SwiftPM-free fallback)
+scripts/test.sh          Swift Testing runner + coverage gate
+scripts/check-coverage.sh  ratcheting gate (threshold + exclusions)
+scripts/uncovered.sh      per-file uncovered-line listing
 scripts/test-runner/     standalone Swift Testing entry point for the above
 scripts/e2e.sh           end-to-end + mechanism checks
 scripts/e2e/             end-to-end harness source

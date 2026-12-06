@@ -11,6 +11,12 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let mounts: MountManager
     private var cancellable: AnyCancellable?
 
+    /// The status bar button, exposed read-only so the probe harness can
+    /// assert the icon and simulate clicks outside a real app run loop.
+    var statusButton: NSButton? {
+        statusItem.button
+    }
+
     init(mounts: MountManager, popoverContent: NSViewController) {
         self.mounts = mounts
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)

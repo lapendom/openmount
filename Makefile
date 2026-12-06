@@ -14,8 +14,26 @@ BINARY := build/release/$(APP_NAME)
 build:
 	./scripts/build.sh release
 
+# Local dummy cloud backends (S3-compatible + SFTP on the svr1 Docker
+# engine, reached over the tailnet). Zero cloud accounts needed for
+# development and wizard-flow testing.
+dev-backend:
+	docker compose -f scripts/dev-backend/docker-compose.yml up -d
+	@sleep 4 && ./scripts/dev-backend/seed.sh
+
+dev-backend-stop:
+	docker compose -f scripts/dev-backend/docker-compose.yml down
+
+dev-backend-logs:
+	docker compose -f scripts/dev-backend/docker-compose.yml logs -f
+
 test:
 	./scripts/test.sh
+
+test-coverage:
+	./scripts/test.sh
+	@xcrun llvm-cov report build/tests/OpenMountTests \
+	    -instr-profile=build/tests/coverage.profdata Sources/OpenMountCore
 
 # Assemble the .app bundle (LSUIElement menu bar app) with an ad-hoc
 # signature. For distribution: codesign with "Developer ID Application:"

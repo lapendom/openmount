@@ -28,6 +28,28 @@ enum System {
     }
 }
 
+/// Line-level redaction predicate shared by every path that can surface
+/// rclone output to the user (error rows, summaries, alerts): a line is
+/// safe only when it is not token-, password-, or paste-block shaped.
+enum LogRedaction {
+    static func isSafe(line: String) -> Bool {
+        let lower = line.lowercased()
+        // Secret-SHAPED matches only: the bare word "password" appears
+        // in rclone's legit error text (SSH auth failures list "attempted
+        // methods [none password]"), which is exactly the cause a user
+        // needs to see. Values-shaped keys (password=, "password":)
+        // stay redacted.
+        return !lower.contains("access_token")
+            && !lower.contains("refresh_token")
+            && !lower.contains("password=")
+            && !lower.contains("password: ")
+            && !lower.contains("\"password\"")
+            && !line.hasPrefix("{")
+            && !line.hasPrefix("--->")
+            && !line.hasPrefix("<---")
+    }
+}
+
 /// Legal, Finder-friendly volume names: letters, digits, spaces, hyphen,
 /// underscore and dot; no path separators; no leading/trailing dot; max 64.
 enum VolumeNameSanitizer {
@@ -146,10 +168,10 @@ enum PrivilegedError: LocalizedError, Equatable {
 /// each path/user argument). Wrapping the whole command in shEscaped would
 /// make sh parse it as a single giant program name.
 enum PrivilegedRunner {
-    static func run(_ command: String) async throws {
+    static func run(_ command: String, osascriptPath: String = "/usr/bin/osascript") async throws {
         let escaped = appleScriptLiteral(from: command)
         let script = "do shell script \(escaped) with administrator privileges"
-        let outcome = try await Shell.run("/usr/bin/osascript", ["-e", script], timeout: 600)
+        let outcome = try await Shell.run(osascriptPath, ["-e", script], timeout: 600)
         if outcome.succeeded { return }
         let stderr = outcome.stderr
         if stderr.contains("User canceled") || stderr.contains("-128") {

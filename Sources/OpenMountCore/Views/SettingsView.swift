@@ -2,17 +2,34 @@ import SwiftUI
 
 /// Settings window: general behavior, binary management, VFS cache, about.
 struct SettingsView: View {
-    @EnvironmentObject var store: ConfigStore
-    @EnvironmentObject var dependencies: DependencyManager
-    @EnvironmentObject var mounts: MountManager
-    @EnvironmentObject var loginItem: LoginItemManager
-    @EnvironmentObject var rclone: RcloneService
+    @ObservedObject var store: ConfigStore
+    @ObservedObject var dependencies: DependencyManager
+    @ObservedObject var mounts: MountManager
+    @ObservedObject var loginItem: LoginItemManager
+    @ObservedObject var rclone: RcloneService
+
+    init(
+        store: ConfigStore,
+        dependencies: DependencyManager,
+        mounts: MountManager,
+        loginItem: LoginItemManager,
+        rclone: RcloneService
+    ) {
+        self.store = store
+        self.dependencies = dependencies
+        self.mounts = mounts
+        self.loginItem = loginItem
+        self.rclone = rclone
+    }
 
     var body: some View {
         TabView {
-            GeneralSettingsTab().tabItem { Label("General", systemImage: "gearshape") }
-            BinariesSettingsTab().tabItem { Label("Engine", systemImage: "terminal") }
-            CacheSettingsTab().tabItem { Label("Cache", systemImage: "internaldrive") }
+            GeneralSettingsTab(store: store, loginItem: loginItem, mounts: mounts)
+                .tabItem { Label("General", systemImage: "gearshape") }
+            BinariesSettingsTab(store: store, dependencies: dependencies, rclone: rclone)
+                .tabItem { Label("Engine", systemImage: "terminal") }
+            CacheSettingsTab(store: store, mounts: mounts)
+                .tabItem { Label("Cache", systemImage: "internaldrive") }
             AboutSettingsTab().tabItem { Label("About", systemImage: "info.circle") }
         }
         .padding(16)
@@ -23,10 +40,28 @@ struct SettingsView: View {
 // MARK: - General
 
 struct GeneralSettingsTab: View {
-    @EnvironmentObject var store: ConfigStore
-    @EnvironmentObject var loginItem: LoginItemManager
-    @EnvironmentObject var mounts: MountManager
+    @ObservedObject var store: ConfigStore
+    @ObservedObject var loginItem: LoginItemManager
+    @ObservedObject var mounts: MountManager
     @State private var loginError: String?
+
+    /// The state parameters exist for the probe harness (see
+    /// AddConnectionView): @State storage is copy-local for view values
+    /// rendered outside a SwiftUI hierarchy. The defaults reproduce the
+    /// previous initial values exactly.
+    init(
+        store: ConfigStore,
+        loginItem: LoginItemManager,
+        mounts: MountManager,
+        loginAtLogin: Bool = false,
+        loginError: String? = nil
+    ) {
+        self.store = store
+        self.loginItem = loginItem
+        self.mounts = mounts
+        _loginAtLogin = State(initialValue: loginAtLogin)
+        _loginError = State(initialValue: loginError)
+    }
 
     var body: some View {
         Form {
@@ -90,13 +125,30 @@ private extension Optional {
 // MARK: - Binaries
 
 struct BinariesSettingsTab: View {
-    @EnvironmentObject var store: ConfigStore
-    @EnvironmentObject var dependencies: DependencyManager
-    @EnvironmentObject var rclone: RcloneService
+    @ObservedObject var store: ConfigStore
+    @ObservedObject var dependencies: DependencyManager
+    @ObservedObject var rclone: RcloneService
 
     @State private var customPath: String = ""
     @State private var working = false
     @State private var message: String?
+
+    /// Probe-harness state parameters (see AddConnectionView).
+    init(
+        store: ConfigStore,
+        dependencies: DependencyManager,
+        rclone: RcloneService,
+        customPath: String = "",
+        working: Bool = false,
+        message: String? = nil
+    ) {
+        self.store = store
+        self.dependencies = dependencies
+        self.rclone = rclone
+        _customPath = State(initialValue: customPath)
+        _working = State(initialValue: working)
+        _message = State(initialValue: message)
+    }
 
     var body: some View {
         Form {
@@ -223,11 +275,32 @@ struct BinariesSettingsTab: View {
 // MARK: - Cache
 
 struct CacheSettingsTab: View {
-    @EnvironmentObject var store: ConfigStore
-    @EnvironmentObject var mounts: MountManager
+    @ObservedObject var store: ConfigStore
+    @ObservedObject var mounts: MountManager
 
     @State private var clearing = false
     @State private var message: String?
+
+    /// Test seam: roots the LEGACY VFS cache lookup at an injected
+    /// directory so tests never touch the real ~/Library/Caches/rclone
+    /// (SystemBinaries doctrine: fixed system locations are injectable).
+    /// nil = the real user home, exactly like before.
+    let legacyCacheRoot: URL?
+
+    /// Probe-harness state parameters (see AddConnectionView).
+    init(
+        store: ConfigStore,
+        mounts: MountManager,
+        legacyCacheRoot: URL? = nil,
+        clearing: Bool = false,
+        message: String? = nil
+    ) {
+        self.store = store
+        self.mounts = mounts
+        self.legacyCacheRoot = legacyCacheRoot
+        _clearing = State(initialValue: clearing)
+        _message = State(initialValue: message)
+    }
 
     private var anyMounted: Bool {
         store.drives.contains { mounts.phase(for: $0.id) == .mounted }
@@ -283,10 +356,11 @@ struct CacheSettingsTab: View {
     }
 
     /// rclone's pre-0.2.0 default location; cleared once so nothing is
-    /// orphaned after the per-drive cache relocation.
+    /// orphaned after the per-drive cache relocation. The home root is
+    /// injectable so tests point it at a temp tree.
     private var legacyCacheDirectory: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Caches/rclone", isDirectory: true)
+        let home = legacyCacheRoot ?? FileManager.default.homeDirectoryForCurrentUser
+        return home.appendingPathComponent("Library/Caches/rclone", isDirectory: true)
     }
 
     private func clearCaches() async {
