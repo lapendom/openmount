@@ -159,8 +159,9 @@ struct ExclusionChallengeTests {
         let world = makeWorld(fx)
 
         let delegate = TerminateRecordingDelegate()
+        let previousDelegate = NSApp.delegate
         NSApp.delegate = delegate
-        defer { NSApp.delegate = nil }
+        defer { NSApp.delegate = previousDelegate }
 
         // MenuBarView's footer Quit button.
         let view = MenuBarView(store: world.store, mounts: world.mounts, dependencies: world.dependencies, oauth: world.oauth)

@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import AppKit
 
 /// Standalone Swift Testing entry point (replaces `swift test` when SwiftPM
 /// is unavailable). Uses the same entry point `swift test` drives; runs
@@ -7,6 +8,21 @@ import Foundation
 @main
 struct TestRunner {
     static func main() async {
+        // Process-wide terminate guard: no test may ever terminate the
+        // process via NSApp.terminate. Headless menu-bar click tests can,
+        // under event-timing, dispatch the status-item right-click branch
+        // into real NSMenu tracking, whose Quit item fires terminate; with
+        // no delegate installed that exits the process mid-run (exit 0)
+        // while parallel suites are still in flight - observed as the
+        // silent partial-coverage failures. This delegate makes
+        // termination always cancel, for the whole run.
+        final class TerminateGuard: NSObject, NSApplicationDelegate {
+            func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+                .terminateCancel
+            }
+        }
+        NSApplication.shared.delegate = TerminateGuard()
+
         let exitCode: CInt = await Testing.__swiftPMEntryPoint()
         exit(exitCode)
     }

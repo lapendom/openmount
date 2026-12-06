@@ -1187,7 +1187,7 @@ struct MountManagerTests {
         // Generous window: the cleanup chain (watcher resume, isMounted
         // probe, diskutil spawn) is subprocess-bound and lands late under
         // back-to-back local load (CI's single-run regime never needs it).
-        let cleaned = await waitFor(15) {
+        let cleaned = await waitFor(30) {
             !FileManager.default.fileExists(atPath: fx.root.appendingPathComponent("mounted-Self Dying").path)
         }
         #expect(cleaned)

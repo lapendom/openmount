@@ -112,6 +112,7 @@ TEST_PID=$!
 WATCHDOG_PID=$!
 wait "$TEST_PID"
 TEST_EXIT=$?
+echo "test-binary exit code: $TEST_EXIT"
 kill "$WATCHDOG_PID" 2>/dev/null
 # The reaped watchdog returns 143 (SIGTERM'd); under set -e that must
 # not kill the script after the tests already passed.
@@ -127,6 +128,7 @@ if [ "$TEST_EXIT" -ne 0 ]; then
 fi
 
 # Coverage: merge profile data, export lcov, run the ratcheting gate.
+ls -la "$OUT"/coverage-*.profraw 2>&1 | awk '{print "PROFRAW:", $5, $9}'
 xcrun llvm-profdata merge -sparse "$OUT"/coverage-*.profraw -o "$OUT/coverage.profdata"
 xcrun llvm-cov export "$OUT/OpenMountTests" \
     -instr-profile="$OUT/coverage.profdata" \

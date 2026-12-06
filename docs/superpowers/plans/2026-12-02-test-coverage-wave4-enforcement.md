@@ -57,13 +57,19 @@ for i in 2 3 4 5; do diff <(sort /tmp/lcov-1) <(sort /tmp/lcov-$i) | head -20; d
 
 ### Known residual (RE-DIAGNOSED 2026-12-05, superseding the load theory)
 
-FINAL RESIDUAL (2026-12-06, post hardening): local back-to-back loops
-run ~15/16 clean; the remaining instance is a silent mid-suite non-zero
-exit of the test binary under sustained local load (no watchdog trigger,
-no crash output, partial coverage lost, gate fails CLOSED - the system
-works). The exitWatcher cleaned-window flake is FIXED (15 s window);
-the timeout test retries environmental early-death. CI (single run per
-push, fresh runner) has never shown either class across every run.
+RESIDUAL ROOT-CAUSED AND FIXED (2026-12-06): the "silent mid-suite
+exit" was NSApp.terminate fired through headless NSMenu tracking (the
+status-item click tests can enter the right-click branch under event
+timing; its Quit item terminates the process - exit 0 - while parallel
+suites are in flight). Fixed structurally: TestRunner installs a
+process-wide cancel-termination delegate before any test runs, and the
+challenge test restores (not clears) the delegate. 20-run validation:
+the process-exit class is gone. Remaining: 1/20 on the exitWatcher
+cleanup assertion under 20 consecutive back-to-back runs - a swallowed
+subprocess spawn failure in the watcher's best-effort probe chain
+(conservative production behavior when a probe fails; the marker then
+legitimately survives). CI's single-run regime has never shown it.
+Exit-code and profraw diagnostics are now permanent in test.sh.
 
 ROOT CAUSE FOUND (2026-12-06, amplified reproduction + spawn trace):
 the residual flap is a load-sensitive fake-subprocess spawn failure in
