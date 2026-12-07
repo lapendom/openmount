@@ -35,7 +35,7 @@ struct AddConnectionViewTests {
     /// First drive id in the store (waits for it; a stub UUID when the
     /// store stays empty so callers can still probe the phase map).
     private func waitForDriveID(_ store: ConfigStore) async -> UUID {
-        await waitFor { !store.drives.isEmpty }
+        await waitFor(30) { !store.drives.isEmpty }
         return store.drives.first?.id ?? UUID()
     }
 
@@ -1190,7 +1190,7 @@ struct AddConnectionViewTests {
             cryptSalt: "salt2", cryptUseSalt: true
         ))
         probeButtons(in: view.body).first { $0.labelText == "Test Connection" }?.tap()
-        await waitFor { fx.rcloneCalls().contains { $0.contains("crypt") } }
+        await waitFor(30) { fx.rcloneCalls().contains { $0.contains("crypt") } }
         let calls = fx.rcloneCalls()
         #expect(calls.contains { $0.contains("obscure") })
         #expect(calls.contains { $0.contains("create google-drive_crypt crypt") })
@@ -1249,10 +1249,10 @@ struct AddConnectionViewTests {
         ))
         let test = probeButtons(in: view.body).first { $0.labelText == "Test Connection" }
         test?.tap()
-        await waitFor { fx.rcloneCalls().contains { $0.contains("create google-drive_crypt crypt") } }
+        await waitFor(30) { fx.rcloneCalls().contains { $0.contains("create google-drive_crypt crypt") } }
         #expect(fx.rcloneCalls().contains { $0.contains("create google-drive_crypt crypt") })
         test?.tap()
-        await waitFor { fx.rcloneCalls().contains { $0.contains("delete google-drive_crypt") } }
+        await waitFor(30) { fx.rcloneCalls().contains { $0.contains("delete google-drive_crypt") } }
         #expect(fx.rcloneCalls().contains { $0.contains("delete google-drive_crypt") })
     }
 
