@@ -496,6 +496,37 @@ struct MenuBarViewTests {
         #expect(world.mounts.uploadDrainSkips.contains(drive.id))
     }
 
+    @Test func driveRowEditRequestsTheDriveAndOpensTheWizard() {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let world = makeWorld(fx)
+        let drive = makeDrive(fx)
+        world.store.upsert(drive)
+
+        // A recorder captures the edit request (the AppModel bus is
+        // App-side; the row routes through the injected closure).
+        let recorded = EditRecorder()
+        let row = makeRow(fx, world: world, drive: drive, runtime: DriveRuntime())
+        let rowWithEdit = DriveRow(
+            drive: drive,
+            runtime: DriveRuntime(),
+            store: world.store,
+            mounts: world.mounts,
+            oauth: world.oauth,
+            onEditDrive: { recorded.last = $0 }
+        )
+        _ = row
+        let edit = ViewProbe.buttons(in: rowWithEdit.body).first { $0.labelText == "Edit Drive..." }
+        #expect(edit != nil)
+        edit?.tap()
+        #expect(recorded.last?.id == drive.id)
+    }
+
+    /// Records the last edit request.
+    private final class EditRecorder: @unchecked Sendable {
+        var last: CloudDrive?
+    }
+
     @Test func driveRowRemoveAlertSurfacesDeletionFailure() async {
         let fx = Fixtures()
         defer { fx.cleanup() }
