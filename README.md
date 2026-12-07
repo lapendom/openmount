@@ -294,6 +294,15 @@ The default works well for everyone. If you care about the difference:
 | Finder shows | network volume | local disk |
 | Notes | rclone's recommended macOS path | FUSE-T: Finder reads may update file modification times (can trigger re-uploads); read-only failures are silent per rclone docs |
 
+NFS mounts carry patient soft semantics (`soft,timeo=600,retrans=2`): a
+slow cloud backend absorbs into a longer wait instead of surfacing
+"server connection interrupted" errors, and a dead server still fails
+within a bounded ~2 minutes. OpenMount runs the rclone NFS server
+itself and performs the mount through a branded host alias, so Finder
+shows volumes connected to **OpenMount** rather than `localhost`; the
+alias (`127.0.0.1 OpenMount` in `/etc/hosts`) is added with one admin
+prompt the first time, and declining it simply mounts as `localhost`.
+
 ## Security notes
 
 - Drive metadata lives in `config.json`; secrets live in
