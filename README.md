@@ -350,7 +350,10 @@ returns. The VFS cache (full mode) keeps recently used files readable
 even while offline.
 
 **Does the whole cloud drive get downloaded to my Mac?**
-No. Files stream in chunks (`--vfs-read-chunk-size`), and the cache is
+No. Files stream in chunks, and only the parts actually read are
+fetched: reads start at a 1 MB chunk (thumbnail-sized, so Finder
+previews stay cheap) and double up to 64 MB as a file is read
+sequentially. The cache is
 capped (default 5 GB and 24 h max age per drive, in a per-drive folder
 under Application Support that is excluded from Time Machine). Clear it
 any time in Settings > Cache.

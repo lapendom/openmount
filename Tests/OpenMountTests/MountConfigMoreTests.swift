@@ -59,7 +59,7 @@ struct MountConfigMoreTests {
         #expect(settings.cacheMaxSizeGB == 5)
         #expect(settings.cacheMaxAgeHours == 24)
         #expect(settings.dirCacheTimeMinutes == 30)
-        #expect(settings.readChunkSizeMB == 32)
+        #expect(settings.readChunkSizeMB == 1)
         #expect(settings.readAheadMB == nil)
         #expect(settings.writeBackSeconds == 5)
         #expect(settings.ignoreAppleXattr)

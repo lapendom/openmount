@@ -41,7 +41,9 @@ struct CommandBuilderTests {
             "--vfs-cache-max-size", "5G",
             "--vfs-cache-max-age", "24h",
             "--dir-cache-time", "30m",
-            "--vfs-read-chunk-size", "32M",
+            "--vfs-read-chunk-size", "1M",
+            "--vfs-read-chunk-size-limit", "64M",
+            "--buffer-size", "2M",
             "--vfs-write-back", "5s",
             "--noapplexattr",
             "--cache-dir", "/cache",
@@ -66,6 +68,8 @@ struct CommandBuilderTests {
         )
         #expect(args.contains { $0 == "--vfs-read-ahead" })
         #expect(args.contains("64M"))
+        #expect(args.contains { $0 == "--vfs-read-chunk-size-limit" })
+        #expect(args.contains("2M"))
         #expect(args.contains("-o"))
         #expect(args.contains("soft,timeo=600,retrans=2"))
     }

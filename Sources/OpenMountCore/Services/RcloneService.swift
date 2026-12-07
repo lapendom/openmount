@@ -393,6 +393,15 @@ final class RcloneService: ObservableObject {
         }
         args += ["--dir-cache-time", "\(vfs.dirCacheTimeMinutes)m"]
         args += ["--vfs-read-chunk-size", "\(vfs.readChunkSizeMB)M"]
+        // Smooth browsing: let sequential reads double the chunk up to a
+        // 64 MB cap, so thumbnail-sized random reads stay cheap while
+        // full-file opens still stream fast.
+        args += ["--vfs-read-chunk-size-limit", "64M"]
+        // rclone's default 16 MB in-memory read-ahead buffer applies PER
+        // OPEN FILE; Finder thumbnailing fans out over dozens of files
+        // at once. 2 MB bounds that memory without hurting interactive
+        // reads.
+        args += ["--buffer-size", "2M"]
         if let ahead = vfs.readAheadMB {
             args += ["--vfs-read-ahead", "\(ahead)M"]
         }

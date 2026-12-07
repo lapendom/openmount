@@ -1146,7 +1146,7 @@ struct AddConnectionViewTests {
         #expect(texts.contains { $0.contains("Whitespace separated") })
         #expect(texts.contains("Max cache size: 0 GB"))
         #expect(texts.contains("Cache max age: 24 h"))
-        #expect(texts.contains("Read chunk size: 32 MB"))
+        #expect(texts.contains("Read chunk size: 1 MB"))
 
         // Stepper increment/decrement closures run against the copy.
         for stepper in findNodes(view.body, prefix: "Stepper") {

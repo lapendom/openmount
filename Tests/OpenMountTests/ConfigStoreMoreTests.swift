@@ -130,4 +130,51 @@ final class ConfigStoreMoreTests {
         #expect(ConfigStore.driveCacheDirectory(root: directory, driveID: id) == expected)
         #expect(store.driveCacheDirectory(driveID: id) == expected)
     }
+
+    /// Configs saved before the smooth-browsing defaults carry the OLD
+    /// defaults explicitly (readChunkSizeMB 32, readAheadMB 256): loading
+    /// migrates them so existing drives get thumbnail-sized reads
+    /// without a manual edit. Custom values are preserved.
+    @Test func loadMigratesTheOldChunkAndReadAheadDefaults() throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let store = ConfigStore(directory: fx.root)
+        let old = """
+        {
+          "version": 1,
+          "settings": {
+            "launchAtLogin": false,
+            "remountOnWake": true,
+            "showCacheUsage": true,
+            "unmountAllOnQuit": false
+          },
+          "drives": [
+            {
+              "id": "11111111-1111-1111-1111-111111111111",
+              "name": "Legacy",
+              "remoteName": "omremote",
+              "provider": "googleDrive",
+              "mountPath": "/tmp/legacy-mount",
+              "backend": "auto",
+              "extraArguments": "",
+              "mountAtLogin": true,
+              "readOnly": false,
+              "vfs": {
+                "cacheMode": "full",
+                "readChunkSizeMB": 32,
+                "readAheadMB": 256
+              }
+            }
+          ]
+        }
+        """
+        try old.data(using: .utf8)?.write(to: fx.root.appendingPathComponent("config.json"))
+        store.load()
+        let drive = store.drives.first { $0.name == "Legacy" }
+        #expect(drive != nil)
+        #expect(drive?.vfs.readChunkSizeMB == 1)
+        #expect(drive?.vfs.readAheadMB == nil)
+        #expect(drive?.vfs.cacheMode == .full)
+    }
+
 }
