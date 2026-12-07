@@ -391,7 +391,10 @@ struct MountManagerSlowTests {
         await manager.mount(drive)
         #expect(manager.phase(for: drive.id) == .mounted)
 
-        URLProtocolStub.clearRequests(prefix: "http://127.0.0.1:")
+        // Scoped clear: a broad "http://127.0.0.1:" wipe would erase the
+        // request records of drain tests counting their own ports in
+        // parallel (their statsRequestCount asserts would read low).
+        URLProtocolStub.clearRequests(prefix: "http://127.0.0.1:4242")
         await manager.unmount(drive)
         #expect(manager.phase(for: drive.id) == .unmounted)
         #expect(URLProtocolStub.requestedURLs.contains { $0.hasSuffix("/core/quit") })
