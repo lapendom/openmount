@@ -14,19 +14,25 @@ struct MenuBarView: View {
     /// Edit request handler (the popover's owner wires it to AppModel;
     /// tests inject a recorder).
     var onEditDrive: ((CloudDrive) -> Void)?
+    /// New-connection request handler (the owner clears the AppModel's
+    /// editing target so the wizard opens in create mode; tests inject a
+    /// recorder).
+    var onNewConnection: (() -> Void)?
 
     init(
         store: ConfigStore,
         mounts: MountManager,
         dependencies: DependencyManager,
         oauth: OAuthService,
-        onEditDrive: ((CloudDrive) -> Void)? = nil
+        onEditDrive: ((CloudDrive) -> Void)? = nil,
+        onNewConnection: (() -> Void)? = nil
     ) {
         self.store = store
         self.mounts = mounts
         self.dependencies = dependencies
         self.oauth = oauth
         self.onEditDrive = onEditDrive
+        self.onNewConnection = onNewConnection
     }
 
     var body: some View {
@@ -62,6 +68,7 @@ struct MenuBarView: View {
                 .font(.headline)
             Spacer()
             Button {
+                onNewConnection?()
                 openWindow(id: "add-connection")
             } label: {
                 Image(systemName: "plus")
@@ -149,6 +156,7 @@ struct MenuBarView: View {
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
             Button("Add Connection") {
+                onNewConnection?()
                 openWindow(id: "add-connection")
             }
             .controlSize(.large)

@@ -498,6 +498,25 @@ struct MenuBarViewTests {
         #expect(world.mounts.uploadDrainSkips.contains(drive.id))
     }
 
+    @Test func newConnectionOpenersClearTheEditingTarget() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        // No drives: the empty state with its Add Connection button.
+        let world = makeWorld(fx)
+        let dependencies = await okDependencies(fx)
+        var cleared = false
+        let view = MenuBarView(
+            store: world.store,
+            mounts: world.mounts,
+            dependencies: dependencies,
+            oauth: world.oauth,
+            onNewConnection: { cleared = true }
+        )
+        ViewProbe.buttons(in: view.body)
+            .first { $0.labelText == "Add Connection" }?.tap()
+        #expect(cleared)
+    }
+
     @Test func driveRowEditRequestsTheDriveAndOpensTheWizard() {
         let fx = Fixtures()
         defer { fx.cleanup() }

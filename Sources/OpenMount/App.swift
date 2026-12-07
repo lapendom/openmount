@@ -78,7 +78,10 @@ final class AppModel: ObservableObject {
 @main
 struct OpenMountApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-    private let model = AppModel.shared
+    /// Observed so the add-connection window re-renders when the editing
+    /// target changes (a plain let never re-evaluates the scene content,
+    /// leaving the wizard stuck on whatever state it was built with).
+    @StateObject private var model = AppModel.shared
 
     var body: some Scene {
         Window("New Connection", id: "add-connection") {
@@ -90,6 +93,11 @@ struct OpenMountApp: App {
                 dependencies: model.dependencies,
                 editingTarget: model.editingDrive
             )
+            // Fresh wizard state per target: an already-open window keeps
+            // its old @State across re-renders, so init-time edit seeding
+            // is silently discarded unless the view identity changes.
+            // nil = create mode, a drive id = edit mode for that drive.
+            .id(model.editingDrive?.id)
         }
         .windowResizability(.contentSize)
         .defaultPosition(.center)
@@ -158,7 +166,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             mounts: model.mounts,
             dependencies: model.dependencies,
             oauth: model.oauth,
-            onEditDrive: { drive in model.editingDrive = drive }
+            onEditDrive: { drive in model.editingDrive = drive },
+            onNewConnection: { model.editingDrive = nil }
         ))
         model.menuBarController = MenuBarController(mounts: model.mounts, popoverContent: host)
         Task { await model.startup() }
