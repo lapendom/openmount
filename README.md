@@ -17,6 +17,23 @@ cloud layer is [rclone](https://rclone.org). See
 [releases](https://github.com/sulthonzh/openmount/releases) for what is
 new.
 
+This is the whole idea:
+
+```mermaid
+flowchart LR
+    cloud["Your cloud storage<br/>(Google Drive, OneDrive,<br/>Dropbox, S3, SFTP)"]
+    stream["OpenMount + rclone<br/>stream each file<br/>only when you open it"]
+    drive["A real drive<br/>/Volumes/My Drive"]
+    you["You, in Finder<br/>or any app"]
+    cache["Small capped cache<br/>(default 5 GB per drive)<br/>remembers recent files"]
+
+    cloud --> stream --> drive --> you
+    stream -.-> cache
+```
+
+No full-disk sync, nothing uploaded that you did not change, and the
+cloud copy always stays the source of truth.
+
 ## Getting started (three steps)
 
 1. **Install it** (Homebrew, one command):
@@ -176,6 +193,42 @@ SDK and works everywhere. Both produce the same binary.
    the quit menu; right-click a drive row for Edit Drive, force
    unmount, error logs, and removal.
 
+### What the drive status means
+
+A drive is always in exactly one state, and the row always tells you
+which one:
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> Off
+    Off --> Mounting: you turn the drive on
+    Mounting --> On: volume appeared
+    Mounting --> Error: timeout, bad sign-in, or a blocked path
+    On --> Unmounting: you turn the drive off
+    Unmounting --> On: busy (files open), stays mounted with a warning
+    Unmounting --> Off: done, uploads finished first
+    On --> Error: rclone died unexpectedly
+    Error --> Mounting: you retry, or use Fix sign-in
+    Error --> Off: you remove the drive
+
+    note right of Unmounting
+        While uploads are pending the row shows
+        "Waiting for N uploads ..." and you can
+        stop waiting from the right-click menu.
+    end note
+```
+
+- **Off**: the drive exists but is not mounted.
+- **Mounting / Unmounting**: a spinner, usually seconds. Unmounting
+  waits for pending uploads first (safe unmount).
+- **On**: the volume is in Finder. A small warning line under the name
+  means something recoverable happened (for example a busy unmount);
+  the drive keeps working.
+- **Error**: the drive stopped. Right-click it: the error log says why,
+  and "Fix sign-in" repairs expired cloud logins without re-entering
+  anything.
+
 ### What happens in the background
 
 - The default engine runs `rclone nfsmount` in the foreground as a
@@ -188,6 +241,29 @@ SDK and works everywhere. Both produce the same binary.
   then asks rclone to exit gracefully through its remote-control API so
   the final uploads flush. OpenMount never kills rclone while the mount
   is live.
+
+The safe unmount, step by step:
+
+```mermaid
+sequenceDiagram
+    actor You
+    participant OM as OpenMount
+    participant RC as rclone
+    participant Mac as macOS
+
+    You->>OM: Turn the drive off
+    OM->>RC: How many uploads are pending?
+    RC-->>OM: 3 pending
+    OM-->>You: Row shows "Waiting for 3 uploads..."
+    alt the queue drains (or you stop waiting, or 60 s pass)
+        RC-->>OM: 0 pending
+        OM->>Mac: Unmount the volume
+        Mac-->>OM: Unmounted
+        OM->>RC: Exit gracefully (flush the rest)
+        RC-->>OM: Exited, writes flushed
+        OM-->>You: Drive is off
+    end
+```
 - Mounts log to per-drive files under
   `~/Library/Application Support/OpenMount/logs` (mode 600, removed at
   unmount) and run with null stdio on purpose: this is what lets them
@@ -311,45 +387,45 @@ Swift module plus rclone child processes. Nothing runs as root, no
 kernel extensions, and the only files it writes live in its own
 Application Support folder.
 
+```mermaid
+flowchart TD
+    subgraph APP["OpenMount.app (menu bar, no Dock icon)"]
+        UI["SwiftUI<br/>popover, wizard, settings"]
+        CORE["Core services<br/>mount lifecycle, rclone control,<br/>OAuth, health checks"]
+        UI --> CORE
+    end
+
+    subgraph STORE["~/Library/Application Support/OpenMount (mode 0600)"]
+        CONFIG["config.json<br/>drives + settings"]
+        RCONF["rclone.conf<br/>tokens + obscured secrets"]
+        LOGS["logs/<br/>per drive, deleted at unmount"]
+    end
+
+    subgraph RCLONE["rclone, one process per mounted drive"]
+        RCAPI["remote-control API<br/>loopback only, random per-mount auth"]
+        VFSC["VFS cache, capped per drive<br/>(default 5 GB, 24 h)"]
+        RCAPI --> VFSC
+    end
+
+    CLOUD["Your cloud storage"]
+    FINDER["macOS: native volume in Finder,<br/>on the Desktop, in open dialogs"]
+
+    CORE -->|"reads + writes"| CONFIG
+    CORE -->|"reads + writes"| RCONF
+    CORE -->|"tails"| LOGS
+    CORE -->|"spawns and controls"| RCAPI
+    VFSC -->|"streams chunks on demand"| CLOUD
+    RCLONE -->|"NFS by default (kext-less)<br/>or FUSE"| FINDER
 ```
-+---------------------------------------------------------------+
-|                         OpenMount.app                         |
-|                    (LSUIElement menu bar app)                  |
-+---------------------------------------------------------------+
-|  UI (SwiftUI)                    |  AppKit glue                |
-|  MenuBarView (popover)           |  NSStatusItem + NSPopover   |
-|  AddConnectionView (wizard)      |  NSHostingController        |
-|  OnboardingView, SettingsView    |  right-click NSMenu         |
-+----------------+---------------+-------------------------------+
-                 |  observes (ObservableObject, @MainActor)
-+----------------v------------------------------------------------------+
-| Core services                                                          |
-|  MountManager     state machine per drive, lifecycle, wake handling    |
-|  RcloneService    mount subprocesses, RC API, config CRUD, parsing     |
-|  OAuthService     rclone authorize capture (browser sign-in)           |
-|  DependencyManager  detect/install rclone + FUSE-T                     |
-|  NetworkMonitor   NWPathMonitor + sleep/wake notifications             |
-|  LoginItemManager SMAppService login item                              |
-+----------------+------------------------------------------------------+
-                 |  Foundation.Process + pipes + JSON
-+----------------v------------------------------------------------------+
-| Persistence (~/Library/Application Support/OpenMount)                  |
-|  config.json   drives + settings (Codable, 0600, atomic)              |
-|  rclone.conf   remotes + obscured secrets + OAuth tokens (0600)        |
-+----------------+------------------------------------------------------+
-                 |  exec
-+----------------v------------------------------------------------------+
-| rclone (managed or system binary)                                      |
-|  rclone nfsmount remote: /Volumes/X     (default: kext-less NFS)       |
-|  rclone mount remote: /Volumes/X        (opt-in: FUSE-T / macFUSE)     |
-|  rclone authorize / config / lsd / obscure (control commands)          |
-|  per-mount RC API on 127.0.0.1:<random> with random basic-auth         |
-+----------------+------------------------------------------------------+
-                 |  NFS or FUSE
-+----------------v------------------------------------------------------+
-| macOS: native volume in Finder, on the Desktop, in open dialogs        |
-+------------------------------------------------------------------------+
-```
+
+Reading it bottom up: each mounted drive is one rclone process that
+streams chunks from your cloud on demand, keeps a capped local cache,
+and serves the data to macOS as a native volume through NFS (or FUSE
+if you choose it). OpenMount itself only orchestrates: it spawns and
+supervises those processes, talks to them over a private loopback API,
+and stores your drives and sign-ins in its own private folder. The app
+can quit at any time: rclone keeps the volume alive, and relaunching
+adopts the running mounts again.
 
 ## Development
 
