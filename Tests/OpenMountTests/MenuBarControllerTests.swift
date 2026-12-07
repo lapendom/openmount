@@ -146,10 +146,11 @@ struct MenuBarControllerTests {
         drainMainRunLoop()
         // CI runners deliver no event through performClick on a status
         // button; drive the split handler directly (no synthesized
-        // events - posting those starved parallel suites on CI).
+        // events - posting those starved parallel suites on CI). ONLY
+        // the left-click path: the right-click path opens a real NSMenu
+        // tracking session that headless processes cannot service (the
+        // exclusion file documents the wedge; those lines stay excluded).
         controller.handleStatusClick(isRightClick: false)
-        drainMainRunLoop()
-        controller.handleStatusClick(isRightClick: true)
         drainMainRunLoop()
         // The click survived headless and the controller stays live with
         // its status button still configured.
