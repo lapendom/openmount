@@ -17,6 +17,7 @@ CORE_SOURCES=(
     Sources/OpenMountCore/Persistence/ConfigStore.swift
     Sources/OpenMountCore/Services/Shell.swift
     Sources/OpenMountCore/Services/SystemBinaries.swift
+    Sources/OpenMountCore/Services/RCCredentialStore.swift
     Sources/OpenMountCore/Services/RcloneService.swift
     Sources/OpenMountCore/Services/DependencyManager.swift
     Sources/OpenMountCore/Services/OAuthService.swift

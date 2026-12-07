@@ -19,6 +19,7 @@ CORE_SOURCES=(
     Sources/OpenMountCore/Persistence/ConfigStore.swift
     Sources/OpenMountCore/Services/Shell.swift
     Sources/OpenMountCore/Services/SystemBinaries.swift
+    Sources/OpenMountCore/Services/RCCredentialStore.swift
     Sources/OpenMountCore/Services/RcloneService.swift
     Sources/OpenMountCore/Services/DependencyManager.swift
     Sources/OpenMountCore/Services/OAuthService.swift
@@ -45,6 +46,7 @@ TEST_SOURCES=(
     Tests/OpenMountTests/UtilitiesMoreTests.swift
     Tests/OpenMountTests/ShellTests.swift
     Tests/OpenMountTests/ShellMoreTests.swift
+    Tests/OpenMountTests/RCCredentialStoreTests.swift
     Tests/OpenMountTests/support/ViewProbe.swift
     Tests/OpenMountTests/ViewProbeTests.swift
     Tests/OpenMountTests/support/URLProtocolStub.swift

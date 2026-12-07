@@ -257,7 +257,26 @@ struct MountManagerSlowTests {
         #expect(manager.phase(for: drive.id) == .unmounted)
     }
 
+    /// The adoption kit: the RC port notice in the log, credentials in
+    /// the store, and a reachable stubbed RC (the drain sees an empty
+    /// upload queue). Reconciliation requires all three legs before it
+    /// adopts; without them the mount is reclaimed by remounting.
+    @MainActor
+    private func prepareAdoptionKit(_ fx: Fixtures, drive: CloudDrive, port: Int) {
+        let logs = fx.root.appendingPathComponent("logs", isDirectory: true)
+        try? FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+        try? "NOTICE : Serving remote control on http://127.0.0.1:\(port)/".write(
+            to: logs.appendingPathComponent("\(drive.id.uuidString).log"),
+            atomically: true, encoding: .utf8)
+        RCCredentialStore.record(driveID: drive.id, user: "kit", password: "kit", in: fx.root)
+        URLProtocolStub.setResponse(
+            (200, statsBody(uploadsQueued: 0, uploadsInProgress: 0)),
+            for: "http://127.0.0.1:\(port)/vfs/stats"
+        )
+    }
+
     // MARK: - Adopted-pid escalation ladder (real test-owned processes)
+
 
 
 
@@ -268,6 +287,8 @@ struct MountManagerSlowTests {
     @Test func waitForExternalExitSendsSigtermAfterTheDeadline() async throws {
         let fx = Fixtures()
         defer { fx.cleanup() }
+        let port = 47901
+        defer { URLProtocolStub.removeResponse(for: "http://127.0.0.1:\(port)/vfs/stats") }
         let drive = makeDrive(fx, name: "Adopted Term")
         let helper = try LiveProcess(program: URL(fileURLWithPath: "/bin/sleep"), arguments: ["30"])
         let (manager, _, store) = makeHarness(
@@ -277,11 +298,15 @@ struct MountManagerSlowTests {
                 "pgrep": pgrepScript(lines: [
                     "\(helper.pid) \(fx.root.path)/fake-bin/rclone --config \(fx.root.path)/rclone.conf nfsmount omremote: \(drive.mountPath) --volname Adopted Term",
                 ]),
-            ]
+            ],
+            rcClientFactory: { port, creds in
+                RcloneRCClient(port: port, credentials: creds, session: StubbedSession.make())
+            }
         )
         store.upsert(drive)
         // The mount table entry the fake pgrep process backs.
         writeFlag(fx, "mounted-\(URL(fileURLWithPath: drive.mountPath).lastPathComponent)")
+        prepareAdoptionKit(fx, drive: drive, port: port)
 
         await manager.reconcileAtLaunch()
         #expect(manager.phase(for: drive.id) == .mounted)
@@ -302,6 +327,8 @@ struct MountManagerSlowTests {
     @Test func waitForExternalExitEscalatesToSigkillWhenTermIsIgnored() async throws {
         let fx = Fixtures()
         defer { fx.cleanup() }
+        let port = 47902
+        defer { URLProtocolStub.removeResponse(for: "http://127.0.0.1:\(port)/vfs/stats") }
         let drive = makeDrive(fx, name: "Adopted Kill")
         let helper = try LiveProcess(
             program: URL(fileURLWithPath: "/bin/bash"),
@@ -314,10 +341,14 @@ struct MountManagerSlowTests {
                 "pgrep": pgrepScript(lines: [
                     "\(helper.pid) \(fx.root.path)/fake-bin/rclone --config \(fx.root.path)/rclone.conf nfsmount omremote: \(drive.mountPath) --volname Adopted Kill",
                 ]),
-            ]
+            ],
+            rcClientFactory: { port, creds in
+                RcloneRCClient(port: port, credentials: creds, session: StubbedSession.make())
+            }
         )
         store.upsert(drive)
         writeFlag(fx, "mounted-\(URL(fileURLWithPath: drive.mountPath).lastPathComponent)")
+        prepareAdoptionKit(fx, drive: drive, port: port)
 
         await manager.reconcileAtLaunch()
         #expect(manager.phase(for: drive.id) == .mounted)
