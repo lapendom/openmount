@@ -133,7 +133,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             _ = titles
             guard let self, !self.positionedWindows.contains(ObjectIdentifier(window)) else { return }
             self.positionedWindows.append(ObjectIdentifier(window))
+            // Follow the active Space (multi-display with separate
+            // Spaces): without this the window stays on the Space it was
+            // restored to - the "opens on the wrong display / nowhere"
+            // bug - and never surfaces on the display the user is on.
+            window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             Self.centerOnMouseScreen(window)
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
         }
         let model = AppModel.shared
         let host = NSHostingController(rootView: MenuBarView(

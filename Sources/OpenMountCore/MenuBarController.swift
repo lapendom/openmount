@@ -17,6 +17,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         statusItem.button
     }
 
+
     init(mounts: MountManager, popoverContent: NSViewController) {
         self.mounts = mounts
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -71,6 +72,11 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         if popover.isShown {
             popover.performClose(nil)
         } else if let button = statusItem.button {
+            // Accessory apps are inactive by default; on a secondary
+            // display's Space an inactive app's popover is not in the
+            // key-window chain - buttons render but clicks never fire
+            // (the "add button does nothing on the second monitor" bug).
+            NSApp.activate(ignoringOtherApps: true)
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         }
     }

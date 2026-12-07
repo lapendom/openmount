@@ -144,6 +144,9 @@ struct MenuBarControllerTests {
         // is safe but inert without a window server surface.
         controller.statusButton?.performClick(nil)
         drainMainRunLoop()
+        // Drain so the activate+show path completes inside the coverage
+        // window. Headless, show() executes but isShown stays false (no
+        // window server surface - spike-verified); do not assert it.
         // The click survived headless and the controller stays live with
         // its status button still configured.
         #expect(controller.statusButton != nil)
