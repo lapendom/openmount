@@ -13,6 +13,54 @@ import Foundation
 @Suite
 struct FixturesCleanupTests {
 
+    /// The canonical fake-daemon wait loop is self-limiting: when the
+    /// fixture tree is deleted (crashed-run cleanup, or the fast-path
+    /// remove without the leak-kill), the daemon notices the missing
+    /// root and exits instead of spinning forever. This is the guard
+    /// against orphaned fake-rclone pile-ups (78 and 65 accumulated in
+    /// a single day; each spins at 10 Hz and inflates host load).
+    private func waitFor(_ timeout: TimeInterval, _ condition: () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        return condition()
+    }
+
+    @Test func fakeDaemonExitsWhenTheFixtureTreeDisappears() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let bin = fx.root.appendingPathComponent("fake-bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let daemon = bin.appendingPathComponent("rclone")
+        let script = """
+        #!/bin/bash
+        _om_wait=0
+        while [ $_om_wait -lt 3000 ]; do
+          [ -f "\(fx.root.path)/unmounted-flag" ] && exit 0
+          [ ! -d "\(fx.root.path)" ] && exit 0
+          sleep 0.1
+          _om_wait=$((_om_wait + 1))
+        done
+        exit 0
+        """
+        try script.data(using: .utf8)!.write(to: daemon)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: daemon.path)
+
+        let process = Process()
+        process.executableURL = daemon
+        process.arguments = ["nfsmount", "omremote:", fx.root.path]
+        try process.run()
+        #expect(process.isRunning)
+
+        // The tree vanishes with no unmounted-flag (the crashed-run
+        // case): the daemon must exit on its own within a poll or two.
+        try FileManager.default.removeItem(at: fx.root)
+        let exited = await waitFor(3) { !process.isRunning }
+        #expect(exited)
+    }
+
     @Test func cleanupTerminatesLeakedDaemonsAndRemovesLockedTree() async throws {
         var fx = Fixtures()
         fx.killsLeakedProcessesOnCleanup = true

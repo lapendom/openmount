@@ -572,7 +572,13 @@ struct MenuBarViewTests {
             echo "2026/12/01 10:00:00 NOTICE : Serving remote control on http://127.0.0.1:49321/" >> "$log"
             echo "2026/12/01 10:00:00 NOTICE : NFS Server running at 127.0.0.1:5353" >> "$log"
             touch "$ROOT/mounted-flag"
-            while [ ! -f "$ROOT/unmounted-flag" ]; do sleep 0.1; done
+            _om_wait=0
+            while [ $_om_wait -lt 3000 ]; do
+              [ -f "$ROOT/unmounted-flag" ] && exit 0
+              [ ! -d "$ROOT" ] && exit 0
+              sleep 0.1
+              _om_wait=$((_om_wait + 1))
+            done
             ;;
         esac
         """

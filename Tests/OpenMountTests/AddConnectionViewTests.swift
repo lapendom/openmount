@@ -782,7 +782,13 @@ struct AddConnectionViewTests {
             done
             echo "2026/12/01 10:00:00 NOTICE : Serving remote control on http://127.0.0.1:4242/" >> "$log"
             touch "\(fx.root.path)/mounted-Media"
-            while [ ! -f "\(fx.root.path)/unmounted-flag" ]; do sleep 0.1; done
+            _om_wait=0
+            while [ $_om_wait -lt 3000 ]; do
+              [ -f "\(fx.root.path)/unmounted-flag" ] && exit 0
+              [ ! -d "\(fx.root.path)" ] && exit 0
+              sleep 0.1
+              _om_wait=$((_om_wait + 1))
+            done
             exit 0
             ;;
           *"config create"*|*"config update"*|*"config delete"*|*"config userinfo"*|*"obscure"*)

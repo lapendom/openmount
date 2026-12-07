@@ -65,7 +65,13 @@ struct MountManagerTests {
             return [#"rm -f "$ROOT/unmounted-flag""#, "sleep 0.2"]
                 + notices + flagTouch
                 + [
-                    #"while [ ! -f "$ROOT/unmounted-flag" ]; do sleep 0.1; done"#,
+                    "_om_wait=0",
+                    #"while [ $_om_wait -lt 3000 ]; do"#,
+                    #"  [ -f "$ROOT/unmounted-flag" ] && exit 0"#,
+                    #"  [ ! -d "$ROOT" ] && exit 0"#,
+                    "  sleep 0.1",
+                    #"  _om_wait=$((_om_wait + 1))"#,
+                    "done",
                     "exit 0",
                 ]
         case .cooperativeWithStaleTrap:
@@ -73,14 +79,21 @@ struct MountManagerTests {
                 + notices + flagTouch
                 + [
                     #"trap 'touch "$ROOT/stale-flag"; exit 143' TERM"#,
-                    #"while [ ! -f "$ROOT/unmounted-flag" ]; do sleep 0.1; done"#,
+                    "_om_wait=0",
+                    #"while [ $_om_wait -lt 3000 ]; do"#,
+                    #"  [ -f "$ROOT/unmounted-flag" ] && exit 0"#,
+                    #"  [ ! -d "$ROOT" ] && exit 0"#,
+                    "  sleep 0.1",
+                    #"  _om_wait=$((_om_wait + 1))"#,
+                    "done",
                     "exit 0",
                 ]
         case .stickyToUnmount:
             return ["sleep 0.2"] + notices + flagTouch
                 + [
                     #"trap 'exit 143' TERM"#,
-                    #"while true; do sleep 0.1; done"#,
+                    "_om_wait=0",
+                    #"while [ $_om_wait -lt 3000 ]; do sleep 0.1; _om_wait=$((_om_wait + 1)); done"#,
                 ]
         case .diesAfterMount(let seconds):
             return ["sleep 0.2"] + notices + flagTouch + ["sleep \(seconds)", "exit 3"]
@@ -93,7 +106,16 @@ struct MountManagerTests {
                 "exit 1",
             ]
         case .hangUntilDieFlag:
-            return [#"while [ ! -f "$ROOT/die-flag" ]; do sleep 0.1; done"#, "exit 1"]
+            return [
+                "_om_wait=0",
+                #"while [ $_om_wait -lt 3000 ]; do"#,
+                #"  [ -f "$ROOT/die-flag" ] && exit 1"#,
+                #"  [ ! -d "$ROOT" ] && exit 0"#,
+                "  sleep 0.1",
+                #"  _om_wait=$((_om_wait + 1))"#,
+                "done",
+                "exit 1",
+            ]
         case .hangUntilTerminated:
             // Stays alive through every wait poll; the rollback's SIGTERM
             // writes the kill marker (a mounted-* file, so the clears
@@ -102,7 +124,8 @@ struct MountManagerTests {
             // rollback probes it.
             return [
                 #"trap 'touch "$ROOT/mounted-killed"; exit 143' TERM"#,
-                #"while true; do sleep 1; done"#,
+                "_om_wait=0",
+                #"while [ $_om_wait -lt 3000 ]; do sleep 1; _om_wait=$((_om_wait + 1)); done"#,
             ]
         }
     }

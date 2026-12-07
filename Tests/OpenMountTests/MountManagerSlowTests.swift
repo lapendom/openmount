@@ -43,7 +43,8 @@ struct MountManagerSlowTests {
                 #"    { echo "2026/12/01 10:00:00 NOTICE : Serving remote control on http://127.0.0.1:\#(port)/"; } >> "$log""#,
                 #"    touch "$ROOT/\#(flagName)""#,
                 #"    trap 'exit 143' TERM"#,
-                #"    while true; do sleep 0.1; done"#,
+                "    _om_wait=0",
+                #"    while [ $_om_wait -lt 3000 ]; do sleep 0.1; _om_wait=$((_om_wait + 1)); done"#,
             ]
         default:
             lines += [
@@ -51,7 +52,13 @@ struct MountManagerSlowTests {
                 "    sleep 0.2",
                 #"    { echo "2026/12/01 10:00:00 NOTICE : Serving remote control on http://127.0.0.1:\#(port)/"; } >> "$log""#,
                 #"    touch "$ROOT/\#(flagName)""#,
-                #"    while [ ! -f "$ROOT/unmounted-flag" ]; do sleep 0.1; done"#,
+                "    _om_wait=0",
+                #"    while [ $_om_wait -lt 3000 ]; do"#,
+                #"      [ -f "$ROOT/unmounted-flag" ] && exit 0"#,
+                #"      [ ! -d "$ROOT" ] && exit 0"#,
+                "      sleep 0.1",
+                #"      _om_wait=$((_om_wait + 1))"#,
+                "    done",
                 "    exit 0",
             ]
         }
