@@ -413,7 +413,11 @@ final class MountManager: ObservableObject {
 
     func ejectAll(drainDeadline: TimeInterval = 60) async {
         for drive in store.drives where phase(for: drive.id) == .mounted {
-            await unmount(drive, drainDeadline: drainDeadline)
+            // Preserve mount points: the quit-path unmount detaches with
+            // plain umount so /Volumes directories survive for the
+            // relaunch's login mounts (no privileged re-creation
+            // prompts after every quit-with-unmount).
+            await unmount(drive, drainDeadline: drainDeadline, preserveMountPoint: true)
         }
     }
 

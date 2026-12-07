@@ -128,6 +128,15 @@ struct MountManagerSlowTests {
                 "exit 0",
             ].joined(separator: "\n") + "\n"
         }
+        if scripts["umount"] == nil {
+            scripts["umount"] = [
+                "#!/bin/bash",
+                #"echo "umount $@" >> "\#(fx.root.path)/umount-calls.log""#,
+                #"rm -f "\#(fx.root.path)"/mounted-*"#,
+                #"touch "\#(fx.root.path)/unmounted-flag""#,
+                "exit 0",
+            ].joined(separator: "\n") + "\n"
+        }
         if scripts["diskutil"] == nil {
             scripts["diskutil"] = diskutilScript(root: fx.root, mountPath: path)
         }

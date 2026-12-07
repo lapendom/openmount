@@ -326,6 +326,15 @@ struct MountManagerTests {
         if scripts["mount_nfs"] == nil {
             scripts["mount_nfs"] = mountNfsScript(root: fx.root)
         }
+        if scripts["umount"] == nil {
+            scripts["umount"] = [
+                "#!/bin/bash",
+                #"echo "umount $@" >> "\#(fx.root.path)/umount-calls.log""#,
+                #"rm -f "\#(fx.root.path)"/mounted-*"#,
+                #"touch "\#(fx.root.path)/unmounted-flag""#,
+                "exit 0",
+            ].joined(separator: "\n") + "\n"
+        }
         if scripts["mount"] == nil {
             scripts["mount"] = defaultMountTable(root: fx.root, rcloneMountPaths ?? [path])
         }
@@ -962,7 +971,13 @@ struct MountManagerTests {
         let fx = Fixtures()
         defer { fx.cleanup() }
         let drive = makeDrive(fx, name: "Stale Del")
-        let (manager, rclone, store) = makeHarness(fx, mountPath: drive.mountPath, diskutil: .busy)
+        // The umount escalation must ALSO fail: the harness's default
+        // umount fake succeeds (the preserve-detach path), which would
+        // rescue the busy volume through the force ladder and turn the
+        // refusal into a successful deletion.
+        let (manager, rclone, store) = makeHarness(
+            fx, mountPath: drive.mountPath, diskutil: .busy,
+            extraScripts: ["umount": "#!/bin/bash\necho \"umount: busy\" >&2\nexit 1"])
         await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
         store.upsert(drive)
 
@@ -1356,6 +1371,31 @@ struct MountManagerTests {
         manager.openFolderInFinder(fx.root.appendingPathComponent("MissingFolder"))
         #expect(manager.phase(for: drive.id) == .unmounted)
         #expect(manager.runtime(for: drive.id).pid == nil)
+    }
+
+    @MainActor
+    @Test func ejectAllDetachesWithoutDiskutilSoMountpointsSurviveTheQuit() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let drive = makeDrive(fx)
+        let (manager, rclone, store) = makeHarness(fx, mountPath: drive.mountPath)
+        await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
+        store.upsert(drive)
+        await manager.mount(drive)
+        #expect(manager.phase(for: drive.id) == .mounted)
+
+        await manager.ejectAll()
+        #expect(manager.phase(for: drive.id) == .unmounted)
+
+        // The preserve contract: the quit-path unmount detaches with
+        // plain umount, so /Volumes mount points survive for the
+        // relaunch's login mounts (no privileged re-creation prompts).
+        let diskutilCalls = (try? String(
+            contentsOf: fx.root.appendingPathComponent("diskutil-calls.log"), encoding: .utf8)) ?? ""
+        #expect(!diskutilCalls.contains("unmount"))
+        let umountCalls = (try? String(
+            contentsOf: fx.root.appendingPathComponent("umount-calls.log"), encoding: .utf8)) ?? ""
+        #expect(umountCalls.contains(drive.mountPath))
     }
 
     // MARK: - Branded NFS server name
