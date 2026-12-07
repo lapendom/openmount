@@ -487,7 +487,10 @@ final class RcloneService: ObservableObject {
         rc: RCCredentials,
         logFile: URL,
         serverName: String = "localhost",
-        nfsPortTimeout: TimeInterval = 15,
+        // A warm VFS cache (5 GB cap) delays the NFS server's start
+        // well past 15 s (cache index init before the listener binds);
+        // measured 20+ s on a real Google Drive mount. 60 s bounds it.
+        nfsPortTimeout: TimeInterval = 60,
         onLine: @escaping @Sendable (String) -> Void
     ) async throws -> MountSpawn {
         let binary = try requireBinary()
