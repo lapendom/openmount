@@ -29,7 +29,6 @@ struct MountManagerTests {
         case stickyToUnmount
         /// Mount, then exit with 3 after a delay (unexpected death while
         /// mounted drives the exit watcher).
-        case diesAfterMount(TimeInterval)
         /// Exit 1 after a delay with no flag and no log line (mount process
         /// died with an empty log: the lsd probe repairs the message).
         case diesQuietly(TimeInterval)
