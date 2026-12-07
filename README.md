@@ -2,100 +2,117 @@
 
 [![CI](https://github.com/sulthonzh/openmount/actions/workflows/ci.yml/badge.svg)](https://github.com/sulthonzh/openmount/actions/workflows/ci.yml)
 
-Open-source, lightweight, native macOS menu bar app that mounts cloud storage
-(Google Drive, OneDrive, Dropbox, S3, SFTP) as real volumes under `/Volumes`.
-Powered by [rclone](https://rclone.org). No full-disk syncing: files stream on
-demand through a size-capped VFS cache.
+Your cloud drives, in Finder, like USB drives.
 
-Think Mountain Duck or CloudMounter, but open source, native, and kext-less.
+OpenMount is a small open-source app that lives in your Mac's menu bar
+(the bar at the top of the screen). It makes your Google Drive, OneDrive,
+Dropbox, S3, or SFTP storage appear in Finder, on your Desktop, and in
+every app's open/save dialogs as a real drive - like plugging in a USB
+stick, except the files stay in your cloud and stream to your Mac only
+as you open them. Your whole cloud drive is never copied to your disk.
 
-```
-+---------------------------------------------------------------+
-|                         OpenMount.app                         |
-|                    (LSUIElement menu bar app)                  |
-+---------------------------------------------------------------+
-|  UI (SwiftUI)                    |  AppKit glue                |
-|  MenuBarView (popover)           |  NSStatusItem + NSPopover   |
-|  AddConnectionView (wizard)      |  NSHostingController        |
-|  OnboardingView, SettingsView    |  right-click NSMenu         |
-+----------------+---------------+-------------------------------+
-                 |  observes (ObservableObject, @MainActor)
-+----------------v------------------------------------------------------+
-| Core services                                                          |
-|  MountManager     state machine per drive, lifecycle, wake handling    |
-|  RcloneService    mount subprocesses, RC API, config CRUD, parsing     |
-|  OAuthService     rclone authorize capture (browser sign-in)           |
-|  DependencyManager  detect/install rclone + FUSE-T                     |
-|  NetworkMonitor   NWPathMonitor + sleep/wake notifications             |
-|  LoginItemManager SMAppService login item                              |
-+----------------+------------------------------------------------------+
-                 |  Foundation.Process + pipes + JSON
-+----------------v------------------------------------------------------+
-| Persistence (~/Library/Application Support/OpenMount)                  |
-|  config.json   drives + settings (Codable, 0600, atomic)              |
-|  rclone.conf   remotes + obscured secrets + OAuth tokens (0600)        |
-+----------------+------------------------------------------------------+
-                 |  exec
-+----------------v------------------------------------------------------+
-| rclone (managed or system binary)                                      |
-|  rclone nfsmount remote: /Volumes/X     (default: kext-less NFS)       |
-|  rclone mount remote: /Volumes/X        (opt-in: FUSE-T / macFUSE)     |
-|  rclone authorize / config / lsd / obscure (control commands)          |
-|  per-mount RC API on 127.0.0.1:<random> with random basic-auth         |
-+----------------+------------------------------------------------------+
-                 |  NFS or FUSE
-+----------------v------------------------------------------------------+
-| macOS: native volume in Finder, on the Desktop, in open dialogs        |
-+------------------------------------------------------------------------+
-```
+If you know Mountain Duck or CloudMounter: the same idea, but open
+source, native (SwiftUI, menu bar only, no Dock icon), and free. The
+cloud layer is [rclone](https://rclone.org). See
+[releases](https://github.com/sulthonzh/openmount/releases) for what is
+new.
+
+## Getting started (three steps)
+
+1. **Install it** (Homebrew, one command):
+
+   ```bash
+   brew tap sulthonzh/tap
+   brew trust sulthonzh/tap
+   brew install --cask sulthonzh/tap/openmount
+   ```
+
+   The `brew trust` step is required by current Homebrew before it uses
+   a new tap. No Homebrew? Build
+   [from source](#build-from-source) or grab the zip from the
+   [latest release](https://github.com/sulthonzh/openmount/releases).
+
+2. **Click the drive icon** that appears in your menu bar. If the helper
+   tool rclone is missing, the panel offers to install it for you with
+   one click.
+
+3. **Add a drive.** Click the + button, pick your provider (Google
+   Drive, OneDrive, Dropbox, S3, or SFTP), sign in with your browser when
+   asked, give the drive a name, and click save. Your drive appears at
+   `/Volumes/<DriveName>` and works like any other disk.
+
+   The very first mount of a drive asks for your Mac password once
+   (macOS keeps `/Volumes` protected; OpenMount creates the drive's
+   folder and remembers it, so it never asks again for that drive).
+
+That is the whole loop. Everything below is detail, for when you want it.
 
 ## Highlights
 
+Everyday use:
+
 - Native macOS 13+ SwiftUI menu bar app, no Dock icon (`LSUIElement`).
 - One-click mount/unmount toggles, "Open in Finder", "Eject All",
-  per-drive force unmount and rclone log viewer on failure.
-- Guided connection wizard: browser OAuth sign-in for Google Drive,
-  OneDrive, and Dropbox; credential forms for S3 and SFTP. No terminal
-  needed.
+  per-drive force unmount, and an error log viewer when a drive fails.
+- Smart streaming: files stream in chunks on demand. The local cache is
+  size-capped per drive (default 5 GB, 24 h max age) in its own folder
+  (excluded from Time Machine), so your SSD never fills up. Clear it any
+  time in Settings > Cache.
+- Finder-friendly: ignores `.DS_Store` and `._` files; can skip
+  `com.apple.*` extended attributes.
+- Auto-mount at login, sleep/wake and Wi-Fi drop resilience with
+  automatic remount, and mounts survive app restarts (relaunching
+  adopts running mounts).
+- Safe unmount: before unmounting a drive, OpenMount waits for uploads
+  still in flight to finish (bounded, skippable, with the pending count
+  shown) and asks rclone to exit gracefully, so interrupted uploads are
+  not silently dropped.
+
+Accounts and drives:
+
+- Guided connection wizard: browser sign-in for Google Drive, OneDrive,
+  and Dropbox; credential forms for S3 and SFTP. No terminal needed.
 - Multiple accounts per provider: add as many Google, Microsoft, or
   Dropbox accounts as you like. Each drive shows which account it
   mounts, and a new drive can reuse an already signed-in account
   without another browser round trip.
 - Mount any folder of an account as its own drive (or several folders
-  as several drives), with an optional rclone crypt overlay per drive
-  and a private VFS cache directory per mount.
-- Broken sign-in? Right-click the drive and use "Fix sign-in" to
-  re-run the browser flow and remount; OneDrive drives are set up
-  fully automatically (drive discovery included).
+  as several drives), with a private cache directory per mount.
+- Broken sign-in? Right-click the drive and use "Fix sign-in" to re-run
+  the browser flow and remount; OneDrive drives are set up fully
+  automatically (drive discovery included).
+- Edit Drive: change a drive's settings in place (engine, cache preset
+  and limits, read-only, auto-mount) instead of removing and re-adding
+  it; saving preserves the drive identity and remounts live.
 - Optional rclone **crypt** overlay on any drive: client-side encryption
-  with encrypted file and directory names, passwords obscured by rclone.
+  with encrypted file and directory names, passwords obscured by
+  rclone. Keep the crypt password safe: it cannot be recovered.
+
+Under the hood:
+
 - **Kext-less by default**: the rclone NFS engine mounts without kernel
-  extensions, without lowering SIP, and without root. FUSE-T and macFUSE
-  are supported as an opt-in backend.
-- Smart streaming: `--vfs-cache-mode` presets (`minimal` / `writes` /
-  `full`) with a cache size cap per drive (default 5 GB) and max age
-  (default 24 h), each drive in its own cache folder (excluded from
-  Time Machine) so the SSD never fills up.
-- Finder-friendly: `--noappledouble` (on by rclone default, ignores
-  `.DS_Store` and `._` files), optional `--noapplexattr` to skip
-  `com.apple.*` extended attributes.
-- Auto-mount at login (SMAppService), sleep/wake and Wi-Fi drop
-  resilience (NWPathMonitor + wake health checks + automatic remount of
-  login drives).
-- Mounts survive app restarts; relaunching adopts running mounts.
+  extensions, without lowering SIP, and without root. FUSE-T and
+  macFUSE are supported as an opt-in backend.
+- Per-mount remote-control API on 127.0.0.1 with random basic-auth
+  credentials (injected through environment variables, never command
+  lines) used for health checks, cache stats, and post-wake refreshes.
+- Per-drive log files (mode 600, removed at unmount) for
+  troubleshooting.
 
 ## Requirements
 
 - macOS 13 (Ventura) or newer.
-- rclone. If missing, first-run onboarding offers one-click install:
+- rclone. If missing, first-run onboarding offers a one-click install:
   Homebrew or direct download (checksum-verified) into
   `~/Library/Application Support/OpenMount/bin`.
 - Optional: [FUSE-T](https://github.com/macos-fuse-t/fuse-t) (kext-less
-  FUSE) if you prefer local-disk semantics over network-volume semantics;
-  OpenMount can install it with one admin prompt. macFUSE is detected and
-  used only if you select the FUSE engine.
+  FUSE) if you prefer local-disk semantics over network-volume
+  semantics; OpenMount can install it with one admin prompt. macFUSE is
+  detected and used only if you select the FUSE engine.
 
-## Install (Homebrew)
+## Install
+
+### Homebrew (recommended)
 
 ```bash
 brew tap sulthonzh/tap
@@ -103,55 +120,35 @@ brew trust sulthonzh/tap
 brew install --cask sulthonzh/tap/openmount
 ```
 
-The release binary is ad-hoc signed while the Apple Developer Program
-enrollment is pending. The cask clears the macOS quarantine attribute at
-install time (Homebrew prints a short disclosure when it does), so the
-app launches without a Gatekeeper prompt; the download is sha256-pinned
-and built by public CI from fully public source. If you download the zip
-directly instead, allow the first launch under System Settings, Privacy
-and Security, Open Anyway, or run
+About signing: the release binary is ad-hoc signed while the Apple
+Developer Program enrollment is pending. The cask clears the macOS
+quarantine attribute at install time (Homebrew prints a short
+disclosure when it does), so the app launches without a Gatekeeper
+prompt; the download is sha256-pinned and built by public CI from fully
+public source. If you download the zip directly instead, allow the
+first launch under System Settings, Privacy and Security, Open Anyway,
+or run
 `xattr -d com.apple.quarantine /Applications/OpenMount.app`.
 
-## Build and install
+### Build from source
 
-You need Xcode Command Line Tools (`xcode-select --install`); full Xcode
-is not required.
+You need Xcode Command Line Tools (`xcode-select --install`); full
+Xcode is not required.
 
 ```bash
+git clone https://github.com/sulthonzh/openmount.git
+cd openmount
 make app        # compile release, assemble OpenMount.app, ad-hoc codesign
 make install    # same, then copy to ~/Applications
-make test       # compile and run the test suite (Swift Testing)
 make run        # debug run straight from the CLI (no bundle needed)
 ```
 
 The canonical build is `swift build` (Package.swift). Some Command Line
 Tools versions ship a broken SwiftPM manifest compiler; `make` uses
-`scripts/build.sh`, which invokes `swiftc` directly against the macOS SDK
-and works everywhere. Both produce the same binary.
+`scripts/build.sh`, which invokes `swiftc` directly against the macOS
+SDK and works everywhere. Both produce the same binary.
 
-### Distribution signing
-
-`make app` signs ad-hoc, which is fine for local use. For a release
-build meant for other people:
-
-```bash
-codesign --force --sign "Developer ID Application: YOUR NAME (TEAMID)" \
-    --entitlements Packaging/entitlements.plist OpenMount.app
-spctl -a -t exec OpenMount.app           # should pass
-# then notarize with notarytool and staple the ticket
-```
-
-App Sandbox is deliberately **disabled** (`Packaging/entitlements.plist`):
-OpenMount must spawn rclone subprocesses, read and write
-`~/Library/Application Support`, create mount points, and talk to the
-system mount table. Distribute outside the Mac App Store.
-
-### Opening in Xcode
-
-`open Package.swift` gives you a runnable scheme (Xcode 15+). The bundle
-metadata used by `make app` lives in `Packaging/Info.plist`.
-
-## Usage
+## Using OpenMount
 
 1. First run: the menu bar icon appears (an external drive glyph). Click
    it; if rclone is missing, the popover shows a "Get Started" card that
@@ -176,24 +173,21 @@ metadata used by `make app` lives in `Packaging/Info.plist`.
    root-owned); OpenMount remembers the created directory so it never
    asks again for that drive.
 4. Toggle drives on and off from the menu bar. Right-click the icon for
-   the quit menu; right-click a drive row for force unmount, error logs,
-   and removal.
+   the quit menu; right-click a drive row for Edit Drive, force
+   unmount, error logs, and removal.
 
 ### What happens in the background
 
-- The default engine runs `rclone nfsmount` in the foreground as a child
-  process: rclone serves the remote over NFSv3 on a random loopback port
-  and mounts it with the built-in macOS NFS client. No kernel extension,
-  no root, nothing listening on the network.
+- The default engine runs `rclone nfsmount` in the foreground as a
+  child process: rclone serves the remote over NFSv3 on a random
+  loopback port and mounts it with the built-in macOS NFS client. No
+  kernel extension, no root, nothing listening on the network.
 - Unmount always runs `diskutil unmount` first; rclone exits by itself
-  once the volume is unmounted. OpenMount never kills rclone while the
-  mount is live (that would leave a stale NFS mount).
-- Each mount exposes rclone's remote-control API on 127.0.0.1 with
-  random per-mount basic-auth credentials, injected through environment
-  variables (never command-line arguments, which are readable via `ps`).
-  OpenMount uses the API for health checks, VFS cache stats in the drive
-  list, and post-wake cache refreshes. No other local process can drive
-  your mount.
+  once the volume is unmounted. Before that, if uploads are still in
+  flight, OpenMount waits for them to finish (or for you to say stop),
+  then asks rclone to exit gracefully through its remote-control API so
+  the final uploads flush. OpenMount never kills rclone while the mount
+  is live.
 - Mounts log to per-drive files under
   `~/Library/Application Support/OpenMount/logs` (mode 600, removed at
   unmount) and run with null stdio on purpose: this is what lets them
@@ -202,7 +196,9 @@ metadata used by `make app` lives in `Packaging/Info.plist`.
   external drives); relaunching adopts them again. "Unmount all drives
   when OpenMount quits" is available in Settings.
 
-### NFS vs FUSE
+### NFS or FUSE (an advanced choice you can ignore)
+
+The default works well for everyone. If you care about the difference:
 
 | | NFS (default) | FUSE (FUSE-T / macFUSE) |
 |---|---|---|
@@ -259,10 +255,10 @@ macOS may index network volumes. To disable it for a volume:
 `sudo mdutil -i off /Volumes/<Name>`. OpenMount leaves this choice to
 you (it never runs sudo commands silently).
 
-**Why is Finder slow / beachballing when the network is down?**
-The NFS mount is a hard mount: while rclone is alive it serves cached
-data, but if the rclone process dies or the Mac loses Wi-Fi mid-operation
-Finder can block on an in-flight operation until it times out. OpenMount
+**Why is Finder slow or beachballing when the network is down?**
+If the rclone process dies or the Mac loses Wi-Fi mid-operation, Finder
+can block on an in-flight operation until it times out; the soft-NFS
+mount keeps that window bounded (minutes, not forever). OpenMount
 monitors the network and remounts login drives when connectivity
 returns. The VFS cache (full mode) keeps recently used files readable
 even while offline.
@@ -275,12 +271,12 @@ any time in Settings > Cache.
 
 **What happens on a slow or flaky connection?**
 The NFS mount is soft: reads surface a fast I/O error after bounded
-retries instead of hanging Finder (a hard mount could freeze a 1 KB read
-for 18 minutes against a dead backend). Cached files stay readable and
-writable offline; writes flush back when the connection returns. rclone
-keeps its retry quota, so errors may linger ~2 minutes after a network
-drop, then self-heal. Read-ahead is off by default so interactive
-browsing is never queued behind bulk prefetches.
+retries instead of hanging Finder (a hard mount could freeze a 1 KB
+read for 18 minutes against a dead backend). Cached files stay
+readable and writable offline; writes flush back when the connection
+returns. rclone keeps its retry quota, so errors may linger ~2 minutes
+after a network drop, then self-heal. Read-ahead is off by default so
+interactive browsing is never queued behind bulk prefetches.
 
 **Can I use an existing rclone config?**
 OpenMount keeps its own `rclone.conf` in its Application Support folder
@@ -298,13 +294,62 @@ different folders of the account as separate drives. Each mount gets
 its own VFS cache directory, and when both are encrypted, each drive
 gets its own crypt overlay automatically. Removing one drive never
 removes the shared sign-in until the last drive using it is removed.
-If you ever downgrade to OpenMount v0.1.0, remove second encrypted
-drives on a reused account first, and note that v0.1.0 ignores the
-remote folder field (such drives mount the account root; cloud data is
-untouched).
+
+**What if I unmount while a big upload is running?**
+OpenMount shows the pending upload count and waits for the queue to
+drain first (up to 60 seconds, or 10 on quit); "Stop waiting for
+uploads" ends the wait early. Waiting is the safe default: stopping
+means the interrupted upload is picked up again at the next mount.
 
 **macOS 12 or older?**
 OpenMount requires macOS 13. Current rclone releases require macOS 12+.
+
+## How OpenMount works inside
+
+For the curious and for contributors: the whole app is one small
+Swift module plus rclone child processes. Nothing runs as root, no
+kernel extensions, and the only files it writes live in its own
+Application Support folder.
+
+```
++---------------------------------------------------------------+
+|                         OpenMount.app                         |
+|                    (LSUIElement menu bar app)                  |
++---------------------------------------------------------------+
+|  UI (SwiftUI)                    |  AppKit glue                |
+|  MenuBarView (popover)           |  NSStatusItem + NSPopover   |
+|  AddConnectionView (wizard)      |  NSHostingController        |
+|  OnboardingView, SettingsView    |  right-click NSMenu         |
++----------------+---------------+-------------------------------+
+                 |  observes (ObservableObject, @MainActor)
++----------------v------------------------------------------------------+
+| Core services                                                          |
+|  MountManager     state machine per drive, lifecycle, wake handling    |
+|  RcloneService    mount subprocesses, RC API, config CRUD, parsing     |
+|  OAuthService     rclone authorize capture (browser sign-in)           |
+|  DependencyManager  detect/install rclone + FUSE-T                     |
+|  NetworkMonitor   NWPathMonitor + sleep/wake notifications             |
+|  LoginItemManager SMAppService login item                              |
++----------------+------------------------------------------------------+
+                 |  Foundation.Process + pipes + JSON
++----------------v------------------------------------------------------+
+| Persistence (~/Library/Application Support/OpenMount)                  |
+|  config.json   drives + settings (Codable, 0600, atomic)              |
+|  rclone.conf   remotes + obscured secrets + OAuth tokens (0600)        |
++----------------+------------------------------------------------------+
+                 |  exec
++----------------v------------------------------------------------------+
+| rclone (managed or system binary)                                      |
+|  rclone nfsmount remote: /Volumes/X     (default: kext-less NFS)       |
+|  rclone mount remote: /Volumes/X        (opt-in: FUSE-T / macFUSE)     |
+|  rclone authorize / config / lsd / obscure (control commands)          |
+|  per-mount RC API on 127.0.0.1:<random> with random basic-auth         |
++----------------+------------------------------------------------------+
+                 |  NFS or FUSE
++----------------v------------------------------------------------------+
+| macOS: native volume in Finder, on the Desktop, in open dialogs        |
++------------------------------------------------------------------------+
+```
 
 ## Development
 
@@ -316,6 +361,26 @@ make test             # full suite: logic, services against fake binaries,
 make test-coverage    # suite + per-file coverage table
 swift test            # canonical SwiftPM path (Xcode 16+ / healthy toolchains)
 ```
+
+`open Package.swift` gives you a runnable scheme in Xcode (Xcode 15+).
+The bundle metadata used by `make app` lives in `Packaging/Info.plist`.
+
+For a release build meant for other people, replace the ad-hoc
+signature with a Developer ID and notarize:
+
+```bash
+codesign --force --sign "Developer ID Application: YOUR NAME (TEAMID)" \
+    --options runtime --timestamp \
+    --entitlements Packaging/entitlements.plist OpenMount.app
+spctl -a -t exec OpenMount.app           # should pass
+# then notarize with notarytool and staple the ticket
+```
+
+App Sandbox is deliberately **disabled**
+(`Packaging/entitlements.plist`): OpenMount must spawn rclone
+subprocesses, read and write `~/Library/Application Support`, create
+mount points, and talk to the system mount table. Distribute outside
+the Mac App Store.
 
 ### Testing model
 
@@ -340,12 +405,14 @@ lines). Three tiers:
 Lines that cannot execute in a headless test process (real SMAppService
 mutations, popover presentation, `NSApp.terminate`, race windows) are
 listed in `scripts/coverage-exclusions.txt` with a written justification
-per entry (target 0, cap 55 range-lines - ranges may absorb covered guard lines for cross-toolchain attribution; the audited set and audit notes are in the file).
+per entry (target 0, cap 55 range-lines - ranges may absorb covered
+guard lines for cross-toolchain attribution; the audited set and audit
+notes are in the file).
 
-Unit tests verify our code against scripted boundaries; they do not prove
-real rclone, real NFS/FUSE mounts, or real OAuth providers. That stays
-with the end-to-end pipeline: for the full check (real rclone, real
-mount/unmount cycle through the app's own MountManager) run
+Unit tests verify our code against scripted boundaries; they do not
+prove real rclone, real NFS/FUSE mounts, or real OAuth providers. That
+stays with the end-to-end pipeline: for the full check (real rclone,
+real mount/unmount cycle through the app's own MountManager) run
 `./scripts/e2e.sh`, and see
 [docs/security-review.md](docs/security-review.md) for the independent
 adversarial review this implementation passed.
