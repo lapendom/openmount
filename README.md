@@ -251,10 +251,19 @@ returns. The VFS cache (full mode) keeps recently used files readable
 even while offline.
 
 **Does the whole cloud drive get downloaded to my Mac?**
-No. Files stream in chunks (`--vfs-read-chunk-size`), with a read-ahead
-window in full mode, and the cache is capped (default 5 GB and 24 h max
-age per drive, in a per-drive folder under Application Support that is
-excluded from Time Machine). Clear it any time in Settings > Cache.
+No. Files stream in chunks (`--vfs-read-chunk-size`), and the cache is
+capped (default 5 GB and 24 h max age per drive, in a per-drive folder
+under Application Support that is excluded from Time Machine). Clear it
+any time in Settings > Cache.
+
+**What happens on a slow or flaky connection?**
+The NFS mount is soft: reads surface a fast I/O error after bounded
+retries instead of hanging Finder (a hard mount could freeze a 1 KB read
+for 18 minutes against a dead backend). Cached files stay readable and
+writable offline; writes flush back when the connection returns. rclone
+keeps its retry quota, so errors may linger ~2 minutes after a network
+drop, then self-heal. Read-ahead is off by default so interactive
+browsing is never queued behind bulk prefetches.
 
 **Can I use an existing rclone config?**
 OpenMount keeps its own `rclone.conf` in its Application Support folder
