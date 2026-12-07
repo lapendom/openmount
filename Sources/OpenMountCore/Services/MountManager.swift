@@ -231,7 +231,17 @@ final class MountManager: ObservableObject {
 
     // MARK: - Unmount
 
-    func unmount(_ drive: CloudDrive, force: Bool = false, drainDeadline: TimeInterval = 60) async {
+    /// - preserveMountPoint: detaches the volume with plain umount
+    ///   instead of diskutil, keeping the mount point directory in place
+    ///   so the following remount needs no privileged prompt. Used by
+    ///   the launch reclaim and the edit-save remount; the manual
+    ///   unmount keeps the diskutil behavior.
+    func unmount(
+        _ drive: CloudDrive,
+        force: Bool = false,
+        drainDeadline: TimeInterval = 60,
+        preserveMountPoint: Bool = false
+    ) async {
         let id = drive.id
         guard phase(for: id) == .mounted else { return }
 
@@ -251,8 +261,14 @@ final class MountManager: ObservableObject {
 
         do {
             // 1. Unmount the volume (safe order: volume first, rclone exits
-            //    by itself). Graceful first; force only when asked.
-            _ = try await rclone.unmountVolume(at: drive.mountPath, force: force)
+            //    by itself). Graceful first; force only when asked. The
+            //    preserve path detaches instead: busy volumes throw and
+            //    surface through the same F1 invariant below.
+            if preserveMountPoint, !force {
+                try await rclone.detachVolume(at: drive.mountPath)
+            } else {
+                _ = try await rclone.unmountVolume(at: drive.mountPath, force: force)
+            }
             if await rclone.isMounted(path: drive.mountPath) {
                 if force {
                     throw RcloneError.unexpectedMountState("Force unmount did not remove \(drive.mountPath).")
@@ -635,7 +651,7 @@ final class MountManager: ObservableObject {
                         $0.isExternal = true
                         $0.startedAt = Date()
                     }
-                    await unmount(drive)
+                    await unmount(drive, preserveMountPoint: true)
                     await mount(drive)
                 }
             } else {

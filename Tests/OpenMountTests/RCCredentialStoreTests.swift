@@ -147,8 +147,52 @@ struct RCCredentialStoreTests {
         #expect(manager.runtime(for: drive.id).isExternal == false)
         #expect(RCCredentialStore.load(from: fx.root)[drive.id] != nil)
 
+        // The preserve contract: the reclaim detached the volume with
+        // plain umount (which keeps the mount point directory) instead
+        // of diskutil (which deletes it, forcing a privileged
+        // re-creation prompt on the remount).
+        let diskutilCalls = (try? String(
+            contentsOf: fx.root.appendingPathComponent("diskutil-calls.log"), encoding: .utf8)) ?? ""
+        #expect(!diskutilCalls.contains("unmount"))
+        let umountCalls = (try? String(
+            contentsOf: fx.root.appendingPathComponent("umount-calls.log"), encoding: .utf8)) ?? ""
+        #expect(umountCalls.contains(drive.mountPath))
+
         await manager.unmount(drive)
         #expect(RCCredentialStore.load(from: fx.root)[drive.id] == nil)
+    }
+
+    /// A busy volume cannot be detached: the reclaim abandons the
+    /// remount, the dark mount stays adopted (still serving files) with
+    /// a visible warning, and the next launch retries. Never a silent
+    /// wedge.
+    @Test func busyDarkMountStaysAdoptedWithAWarningInsteadOfWedging() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let (manager, rclone, store) = makeHarness(fx, port: 4242, umountFails: true)
+        await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
+        let drive = makeDrive(fx)
+        store.upsert(drive)
+
+        await manager.mount(drive)
+        let pidBefore = manager.runtime(for: drive.id).pid
+        #expect(pidBefore != nil)
+        try String(pidBefore ?? 0).write(
+            to: fx.root.appendingPathComponent("adopted-pid"), atomically: true, encoding: .utf8)
+
+        manager.debugResetRuntimes()
+        await manager.reconcileAtLaunch()
+
+        // Still mounted on the ORIGINAL process, with the failure
+        // surfaced as a warning (the row shows it; nothing wedges).
+        #expect(manager.phase(for: drive.id) == .mounted)
+        #expect(manager.runtime(for: drive.id).pid == pidBefore)
+        let message = manager.runtime(for: drive.id).lastError ?? ""
+        #expect(message.contains("Could not unmount"))
+
+        // Cleanup: unmount through the force ladder (diskutil force).
+        await manager.unmount(drive, force: true)
+        #expect(manager.phase(for: drive.id) == .unmounted)
     }
 
     // MARK: - Harness
@@ -214,6 +258,23 @@ struct RCCredentialStoreTests {
         return lines.joined(separator: "\n") + "\n"
     }
 
+    /// umount fake: the mountpoint-preserving detach the reclaim uses.
+    /// Logs its call; flips the same flags the diskutil fake flips.
+    private func umountScript(root: URL, fails: Bool) -> String {
+        var lines = [
+            "#!/bin/bash",
+            #"echo "umount $@" >> "\#(root.path)/umount-calls.log""#,
+        ]
+        if fails {
+            lines.append(#"echo "umount: realpath: Resource busy" >&2; exit 1"#)
+        } else {
+            lines.append(#"rm -f "\#(root.path)"/mounted-*"#)
+            lines.append(#"touch "\#(root.path)"/unmounted-flag"#)
+            lines.append("exit 0")
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
     /// pgrep fake: reports the pid recorded in the pid file (the test
     /// writes it after mount) with the full rclone signature.
     private func pgrepScript(root: URL, configPath: String, mountPath: String) -> String {
@@ -229,13 +290,14 @@ struct RCCredentialStoreTests {
     }
 
     private func makeHarness(
-        _ fx: Fixtures, port: Int
+        _ fx: Fixtures, port: Int, umountFails: Bool = false
     ) -> (manager: MountManager, rclone: RcloneService, store: ConfigStore) {
         let path = fx.root.appendingPathComponent("Adopted").path
         let scripts: [String: String] = [
             "rclone": fakeRcloneScript(root: fx.root, mountPath: path, port: port),
             "mount": mountTableScript(root: fx.root, mountPath: path),
             "diskutil": diskutilScript(root: fx.root),
+            "umount": umountScript(root: fx.root, fails: umountFails),
             "pgrep": pgrepScript(
                 root: fx.root,
                 configPath: fx.root.appendingPathComponent("rclone.conf").path,

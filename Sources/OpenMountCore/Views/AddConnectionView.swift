@@ -1172,7 +1172,7 @@ struct AddConnectionView: View {
                 // Applied live: remount so the new settings take effect.
                 let savedDrive = drive
                 Task {
-                    await mounts.unmount(savedDrive)
+                    await mounts.unmount(savedDrive, preserveMountPoint: true)
                     await mounts.mount(savedDrive)
                 }
             } else if state.mountNow {

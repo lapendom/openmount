@@ -117,7 +117,9 @@ Under the hood:
   troubleshooting.
 - Mounts survive app restarts; relaunching adopts them with full
   control (stats, health checks, graceful quit). A mount whose control
-  channel is unreachable is remounted to restore it.
+  channel is unreachable is remounted to restore it - and the reclaim
+  detaches the volume without deleting the mount point, so relaunching
+  never triggers the admin password prompt.
 
 ## Requirements
 

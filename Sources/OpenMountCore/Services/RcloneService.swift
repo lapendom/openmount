@@ -557,6 +557,24 @@ final class RcloneService: ObservableObject {
     /// volume first; rclone exits by itself once the mount is gone. Killing
     /// rclone while still mounted leaves a stale NFS mount.
     @discardableResult
+    /// Unmounts the volume WITHOUT removing the mount point directory.
+    /// diskutil deletes the mount point it unmounts; for /Volumes paths a
+    /// deleted mount point forces a privileged re-creation (the admin
+    /// password prompt) on the next mount. Plain umount keeps the
+    /// directory, so an immediate remount - launch reclaim, edit-save -
+    /// never prompts. Throws on failure (busy volume); the caller owns
+    /// the policy.
+    func detachVolume(at path: String) async throws {
+        let normalized = Self.normalizeMountPath(path)
+        let outcome = try await Shell.run(binaries.umount, [normalized], timeout: 15)
+        if outcome.succeeded {
+            Log.mount.info("Detached \(path, privacy: .public) (mount point preserved)")
+            return
+        }
+        throw RcloneError.unexpectedMountState(
+            "Could not unmount \(path): \(RcloneError.tail(of: outcome.stderr, lines: 2))")
+    }
+
     func unmountVolume(at path: String, force: Bool) async throws -> String {
         let arguments = force ? ["unmount", "force", path] : ["unmount", path]
         do {
