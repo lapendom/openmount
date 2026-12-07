@@ -340,6 +340,33 @@ struct MountManagerSlowTests {
 
 
     @MainActor
+    @Test func unmountAsksRcloneToQuitGracefullyBeforeEscalating() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        // The RC client rides the stubbed transport; URLProtocolStub
+        // records every request. Unmount must POST core/quit (the
+        // graceful VFS flush) before the process exit ladder.
+        let drive = makeDrive(fx)
+        let (manager, rclone, store) = makeHarness(
+            fx,
+            mountPath: drive.mountPath,
+            rcClientFactory: { port, creds in
+                RcloneRCClient(port: port, credentials: creds, session: StubbedSession.make())
+            }
+        )
+        await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
+        store.upsert(drive)
+
+        await manager.mount(drive)
+        #expect(manager.phase(for: drive.id) == .mounted)
+
+        URLProtocolStub.clearRequests(prefix: "http://127.0.0.1:")
+        await manager.unmount(drive)
+        #expect(manager.phase(for: drive.id) == .unmounted)
+        #expect(URLProtocolStub.requestedURLs.contains { $0.hasSuffix("/core/quit") })
+    }
+
+    @MainActor
     @Test func statsPollerUpdatesCacheBytesThroughTheRCClient() async throws {
         let fx = Fixtures()
         defer { fx.cleanup() }

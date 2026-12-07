@@ -228,14 +228,17 @@ final class MountManager: ObservableObject {
                 )
             }
 
-            // 2. Wait for rclone to exit by itself; escalate only if needed.
-            // LiveProcess.exitStatus(timeout:) already owns the escalation
-            // ladder (SIGTERM at the deadline, 3s grace, then SIGKILL), so
-            // when this call returns the process has ALWAYS exited; an
-            // additional isRunning ladder here would be unreachable (found
-            // by the 100% coverage program: 15 ladder entries, zero
-            // escalations ever taken).
+            // 2. Ask rclone to exit GRACEFULLY via its RC endpoint
+            // (core/quit flushes the VFS cache before exiting - a kill
+            // can lose the last write-back window). Then escalate only
+            // if needed: LiveProcess.exitStatus(timeout:) owns the
+            // ladder (SIGTERM at the deadline, 3s grace, then SIGKILL),
+            // so when it returns the process has ALWAYS exited.
             if let process = processes[id] {
+                if let port = runtime(for: id).rcPort, let creds = rcCredentials[id],
+                   let client = rcClientFactory(port, creds) {
+                    await client.quit()
+                }
                 _ = await process.exitStatus(timeout: 10)
             } else if let pid = runtime(for: id).pid {
                 await waitForExternalExit(drive: drive, pid: pid)
