@@ -145,22 +145,11 @@ struct MenuBarControllerTests {
         controller.statusButton?.performClick(nil)
         drainMainRunLoop()
         // CI runners deliver no event through performClick on a status
-        // button, and the handler's branch depends on NSApp.currentEvent
-        // (a stale rightMouseUp routes to the menu path). Make the
-        // dispatch deterministic: post a leftMouseUp, drain, invoke the
-        // @objc handler directly (challenge-wave doctrine for private
-        // selectors), then toggle again to cover the close path.
-        if let left = NSEvent.mouseEvent(
-            with: .leftMouseUp, location: .zero, modifierFlags: [],
-            timestamp: 0, windowNumber: 0, context: nil,
-            eventNumber: 0, clickCount: 1, pressure: 0
-        ) {
-            NSApp.postEvent(left, atStart: false)
-        }
+        // button; drive the split handler directly (no synthesized
+        // events - posting those starved parallel suites on CI).
+        controller.handleStatusClick(isRightClick: false)
         drainMainRunLoop()
-        controller.perform(NSSelectorFromString("statusItemClicked"))
-        drainMainRunLoop()
-        controller.perform(NSSelectorFromString("statusItemClicked"))
+        controller.handleStatusClick(isRightClick: true)
         drainMainRunLoop()
         // The click survived headless and the controller stays live with
         // its status button still configured.

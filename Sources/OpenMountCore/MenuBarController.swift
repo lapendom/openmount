@@ -61,7 +61,15 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     // MARK: Interactions
 
     @objc private func statusItemClicked() {
-        if let event = NSApp.currentEvent, event.type == .rightMouseUp {
+        let isRightClick = NSApp.currentEvent?.type == .rightMouseUp
+        handleStatusClick(isRightClick: isRightClick)
+    }
+
+    /// Branch body, split from the @objc wrapper so tests drive it
+    /// deterministically (posting synthesized events into the shared
+    /// event queue starved parallel suites of main-actor time on CI).
+    func handleStatusClick(isRightClick: Bool) {
+        if isRightClick {
             showMenu()
         } else {
             togglePopover()
