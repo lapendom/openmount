@@ -186,6 +186,7 @@ struct AddConnectionView: View {
     /// returning a fixture URL instead (same doctrine as SystemBinaries).
     /// Production callers get the real panel via the init default.
     var pickKeyFile: () -> URL?
+    var pickMountDirectory: () -> URL?
 
     @State private var state = WizardState()
     @State private var oauthRunning = false
@@ -222,7 +223,8 @@ struct AddConnectionView: View {
         working: Bool = false,
         cancelled: Bool = false,
         finishing: String? = nil,
-        pickKeyFile: (() -> URL?)? = nil
+        pickKeyFile: (() -> URL?)? = nil,
+        pickMountDirectory: (() -> URL?)? = nil
     ) {
         self.store = store
         self.mounts = mounts
@@ -239,6 +241,7 @@ struct AddConnectionView: View {
         _cancelled = State(initialValue: cancelled)
         _finishing = State(initialValue: finishing)
         self.pickKeyFile = pickKeyFile ?? Self.runKeyFilePanel
+        self.pickMountDirectory = pickMountDirectory ?? Self.runMountDirectoryPanel
     }
 
     var body: some View {
@@ -618,12 +621,45 @@ struct AddConnectionView: View {
         }
     }
 
+    /// Fills the custom mount path from the native directory picker:
+    /// the chosen folder is the PARENT, the drive name (slugged to a
+    /// Finder-safe last component) becomes the mount folder.
+    func chooseMountDirectory() {
+        guard let parent = pickMountDirectory() else { return }
+        let slug = effectiveVolumeName
+            .replacingOccurrences(of: "/", with: "-")
+        state.customMountPath = parent
+            .appendingPathComponent(slug)
+            .path
+    }
+
     /// The real file picker, isolated from the flow above so tests can
     /// stub it out (runModal cannot run in a headless probe process).
     static func runKeyFilePanel() -> URL? {
         let panel = keyFilePanel()
         guard panel.runModal() == .OK else { return nil }
         return panel.url
+    }
+
+    /// The real directory picker for the custom mount path. Isolated
+    /// so tests can stub it (runModal cannot run in a headless probe
+    /// process). Picks the PARENT folder; the mount point is that folder
+    /// plus the drive name (the field stays editable - the app creates
+    /// the final directory at mount time).
+    static func runMountDirectoryPanel() -> URL? {
+        let panel = mountDirectoryPanel()
+        guard panel.runModal() == .OK else { return nil }
+        return panel.url
+    }
+
+    /// Panel construction is headless-testable; only runModal blocks.
+    static func mountDirectoryPanel() -> NSOpenPanel {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Choose"
+        return panel
     }
 
     /// Panel construction is headless-testable; only runModal blocks.
@@ -743,6 +779,10 @@ struct AddConnectionView: View {
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 240)
                             .disabled(!state.useCustomMountPath)
+                        Button("Choose...") {
+                            chooseMountDirectory()
+                        }
+                        .disabled(!state.useCustomMountPath)
                     }
                 }
                 if let collision = mountPathCollisionMessage {
