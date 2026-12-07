@@ -759,8 +759,90 @@ struct AddConnectionViewTests {
         #expect(state.customMountPath == "/Users/you/mounts/Media")
         #expect(state.readOnly)
         #expect(!state.mountAtLogin)
-        #expect(state.savedRemoteName == "gdrive")
+        #expect(state.reusedRemoteName == "gdrive")
         #expect(state.step == .options)
+    }
+
+    @Test func saveWithAnEditSeedPreservesTheDriveIdAndRemountsLive() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        // A logging fake rclone with the full mount dispatch (the
+        // cooperative mount mode from the mount-test recipes).
+        let mountScript = """
+        #!/bin/bash
+        echo "$@" >> "\(fx.root.path)/rclone-calls.log"
+        case "$*" in
+          *" nfsmount "*|*" mount "*)
+            rm -f "\(fx.root.path)/unmounted-flag"
+            log=""
+            prev=""
+            for a in "$@"; do
+              if [ "$prev" = "--log-file" ]; then log="$a"; fi
+              prev="$a"
+            done
+            echo "2026/12/01 10:00:00 NOTICE : Serving remote control on http://127.0.0.1:4242/" >> "$log"
+            touch "\(fx.root.path)/mounted-Media"
+            while [ ! -f "\(fx.root.path)/unmounted-flag" ]; do sleep 0.1; done
+            exit 0
+            ;;
+          *"config create"*|*"config update"*|*"config delete"*|*"config userinfo"*|*"obscure"*)
+            exit 0
+            ;;
+          *"config dump"*)
+            echo '{"gdrive":{"type":"drive"}}'
+            ;;
+          *)
+            exit 0
+            ;;
+        esac
+        """
+        let tableScript = """
+        #!/bin/bash
+        if [ -f "\(fx.root.path)/mounted-Media" ]; then
+          echo "gdrive: on \(fx.root.path)/Media (nfsv4): "
+        fi
+        exit 0
+        """
+        let diskutilScript = """
+        #!/bin/bash
+        echo "diskutil $@" >> "\(fx.root.path)/diskutil-calls.log"
+        rm -f "\(fx.root.path)"/mounted-*
+        touch "\(fx.root.path)/unmounted-flag"
+        exit 0
+        """
+        let world = makeWorld(
+            fx,
+            binaries: fx.fakeBinaries([
+                "rclone": mountScript, "mount": tableScript, "diskutil": diskutilScript,
+            ])
+        )
+        await wireRclone(world, fx)
+        // An existing drive, mounted through the real fake-binary flow.
+        var drive = CloudDrive(
+            name: "Media", remoteName: "gdrive", provider: .googleDrive,
+            mountPath: fx.root.appendingPathComponent("Media").path)
+        world.store.upsert(drive)
+        await world.mounts.mount(drive)
+        await waitFor(15) { world.mounts.phase(for: drive.id) == .mounted }
+
+        // The wizard in edit mode (seeded state, review step): saving
+        // applies to the SAME drive id and remounts it live.
+        var state = WizardState()
+        AddConnectionView.seedForEditing(&state, from: drive)
+        state.step = .review
+        state.volumeName = "Media Renamed"
+        let view = makeView(fx, world, state: state, editingTarget: drive)
+
+        probeButtons(in: view.body).first { $0.labelText == "Add Drive" }?.tap()
+
+        // The save ran: the store still holds ONE drive (same id), with
+        // the new name; the remount cycled back to mounted.
+        await waitFor(30) { world.store.drives.first?.name == "Media Renamed" }
+        #expect(world.store.drives.count == 1)
+        #expect(world.store.drives.first?.id == drive.id)
+        #expect(world.store.drives.first?.name == "Media Renamed")
+        await waitFor(30) { world.mounts.phase(for: drive.id) == .mounted }
+        #expect(world.mounts.phase(for: drive.id) == .mounted)
     }
 
     @Test func editSeedCarriesTheCryptSettings() {
@@ -791,7 +873,7 @@ struct AddConnectionViewTests {
         let view = makeView(fx, world, editingTarget: drive)
         #expect(view.stateForTesting.editSeedDriveID == drive.id)
         #expect(view.stateForTesting.volumeName == "Media")
-        #expect(view.stateForTesting.savedRemoteName == "gdrive")
+        #expect(view.stateForTesting.reusedRemoteName == "gdrive")
     }
 
     @Test func keyFilePanelIsConfiguredForSingleFileSelection() {

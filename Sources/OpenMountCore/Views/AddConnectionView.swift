@@ -50,8 +50,6 @@ struct WizardState {
     /// Edit mode: the id of the drive being edited (guards the seed so
     /// onAppear re-fires are no-ops); nil in create mode.
     var editSeedDriveID: UUID?
-    /// Edit mode: the existing remote name (reuse, never recreate).
-    var savedRemoteName: String?
 
     // MARK: Multi-account state
 
@@ -663,7 +661,7 @@ struct AddConnectionView: View {
             state.cryptDirectoryNames = crypt.directoryNameEncryption
             state.cryptUseSalt = crypt.usesFilenameSalt
         }
-        state.savedRemoteName = drive.remoteName
+        state.reusedRemoteName = drive.remoteName
         state.step = .options
     }
 
