@@ -408,4 +408,272 @@ struct MountManagerSlowTests {
 
         await manager.unmount(drive)
     }
+
+    // MARK: - Safe unmount drain (waits for the VFS writeback queue)
+
+    /// The drain input is the vfs/stats writeback counters; these tests
+    /// flip the stubbed response mid-wait to simulate the queue draining,
+    /// a server dying, or a deadline. Every test owns a unique stub port
+    /// so parallel suites never read each other's canned responses. The
+    /// unmounted-flag is the ordering witness: the fake diskutil touches
+    /// it, so its absence proves the volume teardown has not started.
+    private func statsBody(uploadsQueued: Int?, uploadsInProgress: Int?) -> String {
+        let queued = uploadsQueued.map(String.init) ?? "null"
+        let active = uploadsInProgress.map(String.init) ?? "null"
+        return #"{"diskCache":{"bytesUsed":0,"uploadsInProgress":\#(active),"uploadsQueued":\#(queued)},"inUse":1}"#
+    }
+
+    private func statsRequestCount(_ prefix: String) -> Int {
+        // Exact URL match, not prefix: the unmount flow also posts
+        // core/quit (the graceful-exit flush) to the same RC port, and
+        // the drain-counting assertions below mean "vfs/stats probes".
+        URLProtocolStub.requestedURLs.filter { $0 == prefix + "/vfs/stats" }.count
+    }
+
+    private func flagExists(_ fx: Fixtures, _ name: String) -> Bool {
+        FileManager.default.fileExists(atPath: fx.root.appendingPathComponent(name).path)
+    }
+
+    /// Mounts a drive whose RC client serves a stubbed vfs/stats. Mirrors
+    /// statsPollerUpdatesCacheBytesThroughTheRCClient's wiring: the fake
+    /// rclone announces the stub port, so the manager's rcClientFactory
+    /// hands back the stubbed-session client.
+    @MainActor
+    private func mountDriveWithStubbedStats(
+        _ fx: Fixtures, port: Int, body: String
+    ) async -> (manager: MountManager, drive: CloudDrive) {
+        let prefix = "http://127.0.0.1:\(port)"
+        URLProtocolStub.setResponse((200, body), for: prefix + "/vfs/stats")
+        let drive = makeDrive(fx)
+        let (manager, rclone, store) = makeHarness(
+            fx,
+            rcPort: port,
+            mountPath: drive.mountPath,
+            rcClientFactory: { port, creds in
+                RcloneRCClient(port: port, credentials: creds, session: StubbedSession.make())
+            }
+        )
+        await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
+        store.upsert(drive)
+        await manager.mount(drive)
+        return (manager, drive)
+    }
+
+    @MainActor
+    @Test func unmountWithAnEmptyUploadQueueProceedsWithoutDraining() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let prefix = "http://127.0.0.1:47891"
+        defer { URLProtocolStub.removeResponse(for: prefix + "/vfs/stats") }
+        let (manager, drive) = await mountDriveWithStubbedStats(
+            fx, port: 47891, body: statsBody(uploadsQueued: 0, uploadsInProgress: 0)
+        )
+        #expect(manager.phase(for: drive.id) == .mounted)
+
+        // Isolate the drain's requests from the poller's first tick.
+        let ticked = await waitFor(10) { statsRequestCount(prefix) >= 1 }
+        #expect(ticked)
+        URLProtocolStub.clearRequests(prefix: prefix)
+
+        await manager.unmount(drive)
+        #expect(manager.phase(for: drive.id) == .unmounted)
+        #expect(manager.runtime(for: drive.id).uploadsPending == nil)
+        // The drain made exactly one stats call (the entry probe); an
+        // empty queue never enters the poll loop.
+        #expect(statsRequestCount(prefix) == 1)
+    }
+
+    @MainActor
+    @Test func unmountWaitsForPendingUploadsBeforeTearingDownTheVolume() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let prefix = "http://127.0.0.1:47892"
+        defer { URLProtocolStub.removeResponse(for: prefix + "/vfs/stats") }
+        let (manager, drive) = await mountDriveWithStubbedStats(
+            fx, port: 47892, body: statsBody(uploadsQueued: 3, uploadsInProgress: 0)
+        )
+        #expect(manager.phase(for: drive.id) == .mounted)
+
+        let unmountTask = Task { await manager.unmount(drive) }
+        let observed = await waitFor(10) { manager.runtime(for: drive.id).uploadsPending == 3 }
+        #expect(observed)
+        // While the drain waits, the volume teardown has not started: the
+        // phase is mid-unmount and the fake diskutil never ran.
+        #expect(manager.phase(for: drive.id) == .unmounting)
+        #expect(!flagExists(fx, "unmounted-flag"))
+
+        // The queue drains on the next poll: the unmount completes.
+        URLProtocolStub.setResponse(
+            (200, statsBody(uploadsQueued: 0, uploadsInProgress: 0)),
+            for: prefix + "/vfs/stats"
+        )
+        await unmountTask.value
+        #expect(manager.phase(for: drive.id) == .unmounted)
+        #expect(manager.runtime(for: drive.id).uploadsPending == nil)
+        #expect(flagExists(fx, "unmounted-flag"))
+        #expect(statsRequestCount(prefix) >= 2)
+    }
+
+    @MainActor
+    @Test func unmountGivesUpWaitingAtTheDrainDeadlineAndProceeds() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let prefix = "http://127.0.0.1:47893"
+        defer { URLProtocolStub.removeResponse(for: prefix + "/vfs/stats") }
+        let (manager, drive) = await mountDriveWithStubbedStats(
+            fx, port: 47893, body: statsBody(uploadsQueued: 7, uploadsInProgress: 0)
+        )
+        #expect(manager.phase(for: drive.id) == .mounted)
+
+        let unmountTask = Task { await manager.unmount(drive, drainDeadline: 2) }
+        let observed = await waitFor(10) { manager.runtime(for: drive.id).uploadsPending == 7 }
+        #expect(observed)
+        #expect(manager.phase(for: drive.id) == .unmounting)
+        #expect(!flagExists(fx, "unmounted-flag"))
+
+        // The queue never drains; the 2s deadline lets the unmount proceed.
+        await unmountTask.value
+        #expect(manager.phase(for: drive.id) == .unmounted)
+        #expect(manager.runtime(for: drive.id).uploadsPending == nil)
+        #expect(flagExists(fx, "unmounted-flag"))
+    }
+
+    @MainActor
+    @Test func skipUploadDrainEndsTheWaitAndProceeds() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let prefix = "http://127.0.0.1:47894"
+        defer { URLProtocolStub.removeResponse(for: prefix + "/vfs/stats") }
+        let (manager, drive) = await mountDriveWithStubbedStats(
+            fx, port: 47894, body: statsBody(uploadsQueued: 5, uploadsInProgress: 2)
+        )
+        #expect(manager.phase(for: drive.id) == .mounted)
+
+        let unmountTask = Task { await manager.unmount(drive, drainDeadline: 30) }
+        let observed = await waitFor(10) { manager.runtime(for: drive.id).uploadsPending == 7 }
+        #expect(observed)
+
+        manager.skipUploadDrain(for: drive.id)
+        let unmounted = await waitFor(10) { manager.phase(for: drive.id) == .unmounted }
+        #expect(unmounted)
+        await unmountTask.value
+        // The skip flag never outlives its drain, and the runtime is clean.
+        #expect(manager.uploadDrainSkips.isEmpty)
+        #expect(manager.runtime(for: drive.id).uploadsPending == nil)
+    }
+
+    @MainActor
+    @Test func unmountProceedsWithoutWaitingWhenUploadStatsAreUnavailable() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let prefix = "http://127.0.0.1:47895"
+        defer { URLProtocolStub.removeResponse(for: prefix + "/vfs/stats") }
+        let (manager, drive) = await mountDriveWithStubbedStats(
+            fx, port: 47895, body: statsBody(uploadsQueued: 0, uploadsInProgress: 0)
+        )
+        #expect(manager.phase(for: drive.id) == .mounted)
+
+        // The RC server dies between the poller's first tick (which saw the
+        // good body) and the unmount: the drain's entry probe now hits the
+        // 500, cannot observe the queue, and must fail open immediately -
+        // the same R3 path the legacy unmount tests take via a refused
+        // loopback connection. The stub must be flipped AFTER the helper
+        // mounts (the helper registers the good body for this same key,
+        // and setResponse is last-write-wins).
+        URLProtocolStub.setResponse((500, "boom"), for: prefix + "/vfs/stats")
+        await manager.unmount(drive)
+        #expect(manager.phase(for: drive.id) == .unmounted)
+        #expect(manager.runtime(for: drive.id).uploadsPending == nil)
+    }
+
+    @MainActor
+    @Test func unmountProceedsWhenUploadStatsBecomeUnavailableMidDrain() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let prefix = "http://127.0.0.1:47896"
+        defer { URLProtocolStub.removeResponse(for: prefix + "/vfs/stats") }
+        let (manager, drive) = await mountDriveWithStubbedStats(
+            fx, port: 47896, body: statsBody(uploadsQueued: 4, uploadsInProgress: 0)
+        )
+        #expect(manager.phase(for: drive.id) == .mounted)
+
+        let unmountTask = Task { await manager.unmount(drive, drainDeadline: 30) }
+        let observed = await waitFor(10) { manager.runtime(for: drive.id).uploadsPending == 4 }
+        #expect(observed)
+
+        // The RC server dies mid-drain: stop waiting (usually rclone is
+        // gone), proceed with the last known count.
+        URLProtocolStub.setResponse((500, "boom"), for: prefix + "/vfs/stats")
+        let unmounted = await waitFor(10) { manager.phase(for: drive.id) == .unmounted }
+        #expect(unmounted)
+        await unmountTask.value
+        #expect(manager.runtime(for: drive.id).uploadsPending == nil)
+    }
+
+    @MainActor
+    @Test func aStaleSkipRequestDoesNotShortCircuitTheNextDrain() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let prefix = "http://127.0.0.1:47897"
+        defer { URLProtocolStub.removeResponse(for: prefix + "/vfs/stats") }
+        let (manager, drive) = await mountDriveWithStubbedStats(
+            fx, port: 47897, body: statsBody(uploadsQueued: 5, uploadsInProgress: 0)
+        )
+        #expect(manager.phase(for: drive.id) == .mounted)
+
+        // A skip requested before any unmount is stale: the next drain
+        // must clear it and still wait.
+        manager.skipUploadDrain(for: drive.id)
+        #expect(manager.uploadDrainSkips.contains(drive.id))
+
+        let unmountTask = Task { await manager.unmount(drive, drainDeadline: 2) }
+        let observed = await waitFor(10) { manager.runtime(for: drive.id).uploadsPending == 5 }
+        #expect(observed)
+        await unmountTask.value
+        #expect(manager.phase(for: drive.id) == .unmounted)
+        #expect(manager.uploadDrainSkips.isEmpty)
+    }
+
+    @MainActor
+    @Test func forceUnmountSkipsTheUploadDrain() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let prefix = "http://127.0.0.1:47898"
+        defer { URLProtocolStub.removeResponse(for: prefix + "/vfs/stats") }
+        let (manager, drive) = await mountDriveWithStubbedStats(
+            fx, port: 47898, body: statsBody(uploadsQueued: 9, uploadsInProgress: 0)
+        )
+        #expect(manager.phase(for: drive.id) == .mounted)
+
+        // Isolate the drain's requests from the poller's first tick.
+        let ticked = await waitFor(10) { statsRequestCount(prefix) >= 1 }
+        #expect(ticked)
+        URLProtocolStub.clearRequests(prefix: prefix)
+
+        // Explicit force skips the drain entirely.
+        await manager.unmount(drive, force: true)
+        #expect(manager.phase(for: drive.id) == .unmounted)
+        #expect(statsRequestCount(prefix) == 0)
+        #expect(manager.runtime(for: drive.id).uploadsPending == nil)
+    }
+
+    @MainActor
+    @Test func ejectAllHonorsTheDrainDeadline() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let prefix = "http://127.0.0.1:47899"
+        defer { URLProtocolStub.removeResponse(for: prefix + "/vfs/stats") }
+        let (manager, drive) = await mountDriveWithStubbedStats(
+            fx, port: 47899, body: statsBody(uploadsQueued: 3, uploadsInProgress: 0)
+        )
+        #expect(manager.phase(for: drive.id) == .mounted)
+
+        // A short deadline (the quit path's budget): the queue never
+        // drains, so ejectAll must still finish within the window.
+        let ejectTask = Task { await manager.ejectAll(drainDeadline: 1) }
+        let unmounted = await waitFor(5) { manager.phase(for: drive.id) == .unmounted }
+        #expect(unmounted)
+        await ejectTask.value
+        #expect(manager.runtime(for: drive.id).uploadsPending == nil)
+    }
 }

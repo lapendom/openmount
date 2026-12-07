@@ -50,6 +50,9 @@ final class MountManager: ObservableObject {
     private var expectedExit: Set<UUID> = []
     private var exitWatchers: [UUID: Task<Void, Never>] = [:]
     private var statsPollers: [UUID: Task<Void, Never>] = [:]
+    /// Drives whose user asked the upload drain to stop waiting. Consumed
+    /// by the drain loop, cleared when that drain ends.
+    private(set) var uploadDrainSkips: Set<UUID> = []
     private var healthCheckInFlight = false
 
     /// Builds the RC API client for a live mount. Injectable so tests can
@@ -207,13 +210,23 @@ final class MountManager: ObservableObject {
 
     // MARK: - Unmount
 
-    func unmount(_ drive: CloudDrive, force: Bool = false) async {
+    func unmount(_ drive: CloudDrive, force: Bool = false, drainDeadline: TimeInterval = 60) async {
         let id = drive.id
         guard phase(for: id) == .mounted else { return }
 
         updateRuntime(id) { $0.phase = .unmounting }
         expectedExit.insert(id)
         defer { expectedExit.remove(id) }
+
+        // 0. Give rclone's VFS writeback queue time to empty first: once
+        //    the volume is torn down its pending uploads are aborted.
+        //    Bounded by drainDeadline; skipUploadDrain or force ends it.
+        if !force {
+            let pending = await drainPendingUploads(for: drive, deadline: drainDeadline)
+            if pending > 0 {
+                Log.mount.warning("Unmounting \(drive.name, privacy: .public) with \(pending, privacy: .public) uploads still pending in rclone; they may never reach the remote")
+            }
+        }
 
         do {
             // 1. Unmount the volume (safe order: volume first, rclone exits
@@ -291,6 +304,44 @@ final class MountManager: ObservableObject {
         rcCredentials[drive.id] = nil
     }
 
+    /// Waits for rclone's VFS writeback queue to empty before the volume
+    /// is torn down. Returns the upload count still pending when it
+    /// stopped waiting (0 when the queue drained or could not be
+    /// observed).
+    private func drainPendingUploads(for drive: CloudDrive, deadline: TimeInterval) async -> Int {
+        let id = drive.id
+        guard let port = runtime(for: id).rcPort, let creds = rcCredentials[id],
+              let client = rcClientFactory(port, creds),
+              let pending = await client.stats()?.pendingUploads else {
+            Log.mount.info("Upload queue not observable for \(drive.name, privacy: .public); unmounting without the drain")
+            return 0
+        }
+        guard pending > 0 else { return 0 }
+        // A stale tap from an earlier drain must never short-circuit this
+        // one; the flag is only meaningful once a drain is running.
+        uploadDrainSkips.remove(id)
+        updateRuntime(id) { $0.uploadsPending = pending }
+        defer {
+            updateRuntime(id) { $0.uploadsPending = nil }
+            uploadDrainSkips.remove(id)
+        }
+        var remaining = pending
+        let limit = Date().addingTimeInterval(deadline)
+        while remaining > 0, Date() < limit, !uploadDrainSkips.contains(id) {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard let stats = await client.stats(), let pending = stats.pendingUploads else { break }
+            remaining = pending
+            updateRuntime(id) { $0.uploadsPending = remaining }
+        }
+        return remaining
+    }
+
+    /// Ends a running upload drain at its next check; the unmount then
+    /// proceeds with the pending uploads aborted.
+    func skipUploadDrain(for id: UUID) {
+        uploadDrainSkips.insert(id)
+    }
+
     func toggle(_ drive: CloudDrive) {
         if phase(for: drive.id) == .mounted {
             Task { await unmount(drive) }
@@ -299,9 +350,9 @@ final class MountManager: ObservableObject {
         }
     }
 
-    func ejectAll() async {
+    func ejectAll(drainDeadline: TimeInterval = 60) async {
         for drive in store.drives where phase(for: drive.id) == .mounted {
-            await unmount(drive)
+            await unmount(drive, drainDeadline: drainDeadline)
         }
     }
 

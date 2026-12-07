@@ -465,6 +465,37 @@ struct MenuBarViewTests {
         ViewProbe.buttons(in: row.body).first { $0.labelText == "Remove Drive..." }?.tap()
     }
 
+    @Test func contextMenuOffersStoppingTheUploadDrainOnlyWhileUploadsArePending() {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let world = makeWorld(fx)
+        let drive = makeDrive(fx)
+        let draining = makeRow(
+            fx, world: world, drive: drive,
+            runtime: DriveRuntime(phase: .unmounting, uploadsPending: 3)
+        )
+        #expect(
+            ViewProbe.buttons(in: draining.body).contains { $0.labelText == "Stop waiting for uploads" }
+        )
+        let plain = makeRow(fx, world: world, drive: drive, runtime: DriveRuntime(phase: .unmounting))
+        #expect(
+            !ViewProbe.buttons(in: plain.body).contains { $0.labelText == "Stop waiting for uploads" }
+        )
+    }
+
+    @Test func stopWaitingButtonFlagsTheDrainAsSkipped() {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let world = makeWorld(fx)
+        let drive = makeDrive(fx)
+        let row = makeRow(
+            fx, world: world, drive: drive,
+            runtime: DriveRuntime(phase: .unmounting, uploadsPending: 3)
+        )
+        ViewProbe.buttons(in: row.body).first { $0.labelText == "Stop waiting for uploads" }?.tap()
+        #expect(world.mounts.uploadDrainSkips.contains(drive.id))
+    }
+
     @Test func driveRowRemoveAlertSurfacesDeletionFailure() async {
         let fx = Fixtures()
         defer { fx.cleanup() }

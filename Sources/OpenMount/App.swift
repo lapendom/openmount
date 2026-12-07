@@ -179,7 +179,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let anyMounted = model.store.drives.contains { model.mounts.phase(for: $0.id) == .mounted }
         guard anyMounted else { return .terminateNow }
         Task {
-            await model.mounts.ejectAll()
+            await model.mounts.ejectAll(drainDeadline: 10)
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater

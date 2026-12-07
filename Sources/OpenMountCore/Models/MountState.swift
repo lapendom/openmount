@@ -41,6 +41,9 @@ struct DriveRuntime {
     var startedAt: Date?
     /// Last known VFS disk cache usage, from rc vfs/stats.
     var cacheBytes: Int64?
+    /// Uploads rclone still has to send while an unmount waits for its
+    /// writeback queue to drain. Nil unless a drain is in progress.
+    var uploadsPending: Int?
     /// Non-fatal problem while mounted (e.g. a busy unmount attempt that
     /// left the drive mounted). Surfaced as a warning line, never a phase
     /// change - the volume is still live.

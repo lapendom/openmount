@@ -56,8 +56,13 @@ struct DriveStatusText: View {
                 Label("Mounting ...", systemImage: "arrow.triangle.2.circlepath")
                     .font(.caption).foregroundColor(.orange)
             case .unmounting:
-                Label("Unmounting ...", systemImage: "arrow.triangle.2.circlepath")
-                    .font(.caption).foregroundColor(.orange)
+                if let pending = runtime.uploadsPending {
+                    Label("Waiting for \(pending) \(pending == 1 ? "upload" : "uploads") ...", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.caption).foregroundColor(.orange)
+                } else {
+                    Label("Unmounting ...", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.caption).foregroundColor(.orange)
+                }
             case .unmounted:
                 Text("Unmounted")
                     .font(.caption).foregroundColor(.secondary)

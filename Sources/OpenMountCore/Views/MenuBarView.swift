@@ -280,6 +280,12 @@ struct DriveRow: View {
                     Task { await mounts.unmount(drive, force: true) }
                 }
             }
+            if runtime.uploadsPending != nil {
+                Button("Stop waiting for uploads") {
+                    mounts.skipUploadDrain(for: drive.id)
+                }
+                .help("Ends the upload drain at its next check; the unmount then proceeds with the pending uploads aborted")
+            }
             Divider()
             Button("Remove Drive...", role: .destructive) {
                 confirmRemoval = true

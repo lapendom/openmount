@@ -133,6 +133,22 @@ struct VFSStats: Decodable, Equatable {
 
     let diskCache: DiskCache?
     let inUse: Int?
+
+    /// Uploads rclone has not finished sending (writeback queue). Nil when
+    /// this rclone build reports neither field: "unknown", never "zero".
+    /// Also nil when the sum overflows: hostile or garbage stats must
+    /// fail the drain open, never trap the process.
+    var pendingUploads: Int? {
+        guard let diskCache else { return nil }
+        switch (diskCache.uploadsQueued, diskCache.uploadsInProgress) {
+        case (.some(let queued), .some(let active)):
+            let (sum, overflow) = queued.addingReportingOverflow(active)
+            return overflow ? nil : sum
+        case (.some(let queued), nil): return queued
+        case (nil, .some(let active)): return active
+        case (nil, nil): return nil
+        }
+    }
 }
 
 /// Account identity reported by `rclone config userinfo` for backends

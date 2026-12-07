@@ -112,13 +112,22 @@ struct E2ERunner {
         check(busyMountStillThere, "the volume itself stays mounted while busy")
         try? heldFile?.close()
 
-        // 6. Unmount through the app's safe order.
+        // 6. Unmount through the app's safe order, with a write still
+        // pending: the safe-unmount drain (issue #10 2b) plus rclone's own
+        // shutdown flush must carry the file to the underlying storage,
+        // and the unmount must complete rather than hang.
+        let drainFile = mountPoint.appendingPathComponent("pending-through-unmount.txt")
+        try? Data("pending through unmount".utf8).write(to: drainFile)
         await mounts.unmount(drive)
-        let unmountDeadline = Date().addingTimeInterval(20)
+        let unmountDeadline = Date().addingTimeInterval(45)
         while Date() < unmountDeadline && mounts.phase(for: drive.id) == .unmounting {
             try? await Task.sleep(nanoseconds: 200_000_000)
         }
         check(mounts.phase(for: drive.id) == .unmounted, "drive returns to .unmounted phase")
+        check(
+            fm.fileExists(atPath: sourceDir.appendingPathComponent("pending-through-unmount.txt").path),
+            "file written just before unmount still reaches the remote (safe unmount)"
+        )
 
         let tableStillHasMount = await rclone.isMounted(path: mountPoint.path)
         check(!tableStillHasMount, "mount table entry gone after unmount")

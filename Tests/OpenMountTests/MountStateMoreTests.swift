@@ -62,6 +62,10 @@ struct MountStateMoreTests {
         #expect(!runtime.isExternal)
     }
 
+    @Test func driveRuntimeStartsWithNoPendingUploads() {
+        #expect(DriveRuntime().uploadsPending == nil)
+    }
+
     @Test func driveRuntimeHoldsPerDriveRuntimeFacts() {
         let started = Date(timeIntervalSince1970: 1_760_000_000)
         var runtime = DriveRuntime()

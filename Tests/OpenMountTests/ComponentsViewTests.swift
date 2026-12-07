@@ -122,6 +122,13 @@ struct ComponentsViewTests {
         #expect(!allTexts(in: DriveStatusText(runtime: runtime).body).contains("volume is busy"))
     }
 
+    @Test func driveStatusTextShowsPendingUploadsWhileUnmountWaits() {
+        let draining = DriveRuntime(phase: .unmounting, uploadsPending: 3)
+        #expect(allTexts(in: DriveStatusText(runtime: draining).body).contains("Waiting for 3 uploads ..."))
+        let one = DriveRuntime(phase: .unmounting, uploadsPending: 1)
+        #expect(allTexts(in: DriveStatusText(runtime: one).body).contains("Waiting for 1 upload ..."))
+    }
+
     // MARK: - LogSheet
 
     @Test func logSheetRendersLogTailAndDrivesAllButtons() async {

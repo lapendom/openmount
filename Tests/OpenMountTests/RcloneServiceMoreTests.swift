@@ -159,6 +159,30 @@ struct RcloneServiceMoreTests {
         #expect(stats?.inUse == 3)
     }
 
+    // MARK: - VFSStats pendingUploads (safe-unmount drain input)
+
+    @Test(arguments: [
+        (queued: nil, inProgress: nil, expected: nil),
+        (queued: 2, inProgress: nil, expected: 2),
+        (queued: nil, inProgress: 1, expected: 1),
+        (queued: 2, inProgress: 1, expected: 3),
+        (queued: Int.max, inProgress: 1, expected: nil),
+        (queued: Int.min, inProgress: -1, expected: nil),
+    ])
+    func pendingUploadsSumsTheWritebackQueue(queued: Int?, inProgress: Int?, expected: Int?) {
+        let stats = VFSStats(
+            diskCache: .init(bytesUsed: 0, uploadsInProgress: inProgress, uploadsQueued: queued),
+            inUse: nil
+        )
+        // Overflowing or absent fields read as "unknown" (nil), so the
+        // unmount drain fails open instead of trapping on hostile stats.
+        #expect(stats.pendingUploads == expected)
+    }
+
+    @Test func pendingUploadsIsUnknownWithoutDiskCacheStats() {
+        #expect(VFSStats(diskCache: nil, inUse: nil).pendingUploads == nil)
+    }
+
     @Test func rcClientNon2xxSurfacesAsTransportError() async {
         let prefix = "http://127.0.0.1:4243"
         URLProtocolStub.setResponse((503, "{}"), for: prefix + "/vfs/stats")
