@@ -84,7 +84,12 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             // display's Space an inactive app's popover is not in the
             // key-window chain - buttons render but clicks never fire
             // (the "add button does nothing on the second monitor" bug).
-            NSApp.activate(ignoringOtherApps: true)
+            // The window guard: activate() blocks forever on a headless
+            // runner (no window-server session); a button in a real
+            // menu bar always has a window.
+            if button.window != nil {
+                NSApp.activate(ignoringOtherApps: true)
+            }
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         }
     }
