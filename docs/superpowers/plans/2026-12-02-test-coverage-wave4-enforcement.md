@@ -109,3 +109,36 @@ runs (pgrep swift-driver).
 - `DependencyManager.swift:172`: brewNotFound throws before setRcloneFailed so the menu bar never shows the failed banner (fix or accept).
 - `MenuBarView.loginItem` declared but never read (remove the dead property or use it).
 - Run-to-run suite-order noise in total covered counts (cosmetic once per-line is stable).
+
+## 2026-12-07 session: zombie mounts, the reclaim doctrine, and two coverage-anomaly closures
+
+The "server connections interrupted" symptom was root-caused to dark
+adoption: mounts that survive app quit lose their RC control channel
+(log ports wiped, credentials in-memory only). Fixed in 9f48baa:
+credentials persist (rc-credentials.json, mode 600, per-store
+directory), reconciliation probes the RC, healthy mounts are adopted in
+place with the full feature set, unreachable ones are reclaimed by
+remounting. c95a3e9 closed the follow-on defect: diskutil unmount
+deletes /Volumes mount points, so the reclaim's remount blocked on the
+privileged mkdir prompt (600 s osascript timeout) unattended; the
+reclaim and edit-save now detach with plain umount (mount point
+preserved), and a busy volume abandons the reclaim with a visible
+warning. Verified live: all three drives adopted with identical pids,
+zero remount churn, zero prompts.
+
+Coverage anomalies closed the same day:
+- Shell.swift:400 (exitStatus timeout poll, cancellation catch): the
+  third member of the flaky-counter family after :84 and :195. Unlike
+  them it has a deterministic trigger - cancel the caller task mid-poll
+  - so it got a real test (exitStatusPollUnwindsCleanlyWhenTheCallerIs
+  Cancelled) instead of an exclusion.
+- The fake-daemon wait loops are now self-limiting (flag, tree-gone, or
+  300 s): crashed runs no longer leave 10 Hz spinners behind (78 and 65
+  accumulated in one day, host load 12, and every flake diagnosis was
+  confounded by them). FixturesCleanupTests pins the pattern.
+
+Two latent test-infra races surfaced by added parallel load (both from
+PR #15, fixed on the merge): same-suite method-swizzle tests racing on
+NSSavePanel.runModal (suite now serialized), and a broad
+clearRequests(prefix:) wiping parallel drain tests' counters mid-count
+(now scoped to the owning port).

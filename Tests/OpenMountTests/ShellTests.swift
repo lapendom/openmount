@@ -134,4 +134,33 @@ struct EscapeHelperTests {
         #expect(PrivilegedRunner.appleScriptLiteral(from: "a\"b") == "\"a\\\"b\"")
         #expect(PrivilegedRunner.appleScriptLiteral(from: "a\\b") == "\"a\\\\b\"")
     }
+    /// Cancellation safety of exitStatus(timeout:): a caller cancelled
+    /// mid-poll unwinds through the sleep catch (the design invariant
+    /// that keeps a task group from wedging) WITHOUT running the
+    /// timeout ladder - the process is not terminated by the cancel,
+    /// and the awaited value resolves as soon as the process itself
+    /// exits. Previously covered only incidentally by task-cancellation
+    /// timing (the CI-starvation coverage flap on Shell.swift:400).
+    @Test func exitStatusPollUnwindsCleanlyWhenTheCallerIsCancelled() async throws {
+        let helper = try LiveProcess(program: URL(fileURLWithPath: "/bin/sleep"), arguments: ["30"])
+        defer {
+            if Shell.processAlive(pid: helper.pid) {
+                Shell.signal(pid: helper.pid, SIGKILL)
+            }
+        }
+
+        let task = Task { await helper.exitStatus(timeout: 10) }
+        // Let the poll enter its sleep loop; cancellation is sticky, so
+        // the next Task.sleep throws regardless of the exact phase.
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        task.cancel()
+
+        // The cancellation unwound the poll (not the 10 s timeout) -
+        // the helper is still alive, and only our own TERM ends it.
+        #expect(Shell.processAlive(pid: helper.pid))
+        Shell.signal(pid: helper.pid, SIGTERM)
+        let status = await task.value
+        #expect(status == SIGTERM)
+    }
 }
+
