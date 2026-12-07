@@ -54,6 +54,24 @@ final class MountManager: ObservableObject {
     /// by the drain loop, cleared when that drain ends.
     private(set) var uploadDrainSkips: Set<UUID> = []
     private var healthCheckInFlight = false
+    /// The server name for NFS mount specs: "OpenMount" when the hosts
+    /// alias is (or becomes) available, "localhost" otherwise. Resolved
+    /// once per app session - the alias ensure shows at most one admin
+    /// prompt. Injected in tests.
+    var serverNameProvider: (() -> String)?
+    private var cachedServerName: String?
+
+    private func resolvedServerName() async -> String {
+        if let cachedServerName { return cachedServerName }
+        let name: String
+        if let serverNameProvider {
+            name = serverNameProvider()
+        } else {
+            name = await ServerHostsAlias.ensure(osascriptPath: rclone.binaries.osascript)
+        }
+        cachedServerName = name
+        return name
+    }
     /// Collapses network-flap bursts into a single delayed health check.
     private var networkCheckDebounce: Task<Void, Never>?
 
@@ -170,7 +188,10 @@ final class MountManager: ObservableObject {
             let buffer = logBuffers[id] ?? RingBuffer()
             let logFile = logsDirectory.appendingPathComponent("\(drive.id.uuidString).log")
 
-            let spawn = try rclone.startMount(drive: drive, backend: backend, rc: rc, logFile: logFile) { line in
+            let spawn = try await rclone.startMount(
+                drive: drive, backend: backend, rc: rc, logFile: logFile,
+                serverName: await resolvedServerName()
+            ) { line in
                 buffer.append(line)
                 ports.consume(line: line)
             }
@@ -897,5 +918,50 @@ final class MountManager: ObservableObject {
         Log.mount.warning("Folder refresh failed for \(drive.name, privacy: .public): \(message, privacy: .public)")
         guard phase(for: drive.id) == .mounted else { return }
         updateRuntime(drive.id) { $0.lastError = message }
+    }
+}
+
+/// The branded NFS server name. macOS shows the mount spec's host in
+/// Finder (Get Info, eject dialogs); rclone's nfsmount hardcodes
+/// "localhost" there, so OpenMount mounts through an /etc/hosts alias
+/// instead - the same trick FUSE-T uses to appear as "fuse-t".
+enum ServerHostsAlias {
+    static let alias = "OpenMount"
+    static let hostsPath = "/etc/hosts"
+
+    /// True when the alias already resolves (probe without prompting).
+    /// The hosts path is injectable so tests exercise both branches
+    /// hermetically (the real /etc/hosts is machine-dependent).
+    static func present(hostsPath: String = hostsPath) -> Bool {
+        guard let text = try? String(contentsOfFile: hostsPath, encoding: .utf8) else {
+            return false
+        }
+        return text.split(separator: "\n").contains { line in
+            let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            return parts.count >= 2 && parts[0] == "127.0.0.1" && parts[1] == alias
+        }
+    }
+
+    /// Ensures the alias exists (one privileged append; declining or
+    /// failing falls back gracefully) and returns the name to mount with.
+    static func ensure(osascriptPath: String, hostsPath: String = hostsPath) async -> String {
+        if present(hostsPath: hostsPath) { return alias }
+        let line = "127.0.0.1\t\(alias)"
+        // printf's \n ESCAPE (two characters), never a raw newline: a
+        // raw newline cannot survive the AppleScript string quoting that
+        // PrivilegedRunner wraps the command in.
+        let command = "printf "
+            + PrivilegedRunner.shEscaped(line + "\\n")
+            + " >> "
+            + PrivilegedRunner.shEscaped(hostsPath)
+        do {
+            try await PrivilegedRunner.run(command, osascriptPath: osascriptPath)
+        } catch {
+            Log.mount.info(
+                "The \(alias, privacy: .public) hosts alias was not added (\(error.localizedDescription, privacy: .public)); mounting as localhost"
+            )
+            return "localhost"
+        }
+        return present(hostsPath: hostsPath) ? alias : "localhost"
     }
 }

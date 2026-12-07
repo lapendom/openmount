@@ -772,7 +772,7 @@ struct AddConnectionViewTests {
         #!/bin/bash
         echo "$@" >> "\(fx.root.path)/rclone-calls.log"
         case "$*" in
-          *" nfsmount "*|*" mount "*)
+          *" serve nfs "*|*" nfsmount "*|*" mount "*)
             rm -f "\(fx.root.path)/unmounted-flag"
             log=""
             prev=""
@@ -781,7 +781,8 @@ struct AddConnectionViewTests {
               prev="$a"
             done
             echo "2026/12/01 10:00:00 NOTICE : Serving remote control on http://127.0.0.1:4242/" >> "$log"
-            touch "\(fx.root.path)/mounted-Media"
+            echo "2026/12/01 10:00:00 NOTICE : NFS Server running at 127.0.0.1:4242/" >> "$log"
+            echo "$*" | grep -q " serve nfs " || touch "\(fx.root.path)/mounted-Media"
             _om_wait=0
             while [ $_om_wait -lt 3000 ]; do
               [ -f "\(fx.root.path)/unmounted-flag" ] && exit 0
@@ -820,6 +821,12 @@ struct AddConnectionViewTests {
             fx,
             binaries: fx.fakeBinaries([
                 "rclone": mountScript, "mount": tableScript, "diskutil": diskutilScript,
+                "mount_nfs": """
+        #!/bin/bash
+        echo "mount_nfs $@" >> "\(fx.root.path)/mount-nfs-calls.log"
+        touch "\(fx.root.path)/mounted-Media"
+        exit 0
+        """,
             ])
         )
         await wireRclone(world, fx)

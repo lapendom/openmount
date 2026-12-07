@@ -9,6 +9,10 @@ struct SystemBinaries: Equatable {
     var diskutil: String
     var umount: String
     var mount: String
+    /// The NFS mount helper OpenMount invokes itself (the branded
+    /// server-name mount spec). rclone's integrated nfsmount hardcodes
+    /// "localhost" in the spec; by mounting ourselves we control it.
+    var mountNfs: String
     var pgrep: String
     var ps: String
     var xattr: String
@@ -34,6 +38,7 @@ struct SystemBinaries: Equatable {
         diskutil: "/usr/sbin/diskutil",
         umount: "/sbin/umount",
         mount: "/sbin/mount",
+        mountNfs: "/sbin/mount_nfs",
         pgrep: "/usr/bin/pgrep",
         ps: "/bin/ps",
         xattr: "/usr/bin/xattr",

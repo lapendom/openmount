@@ -33,10 +33,9 @@ struct CommandBuilderTests {
         )
         #expect(args == [
             "--config", "/tmp/rclone.conf",
-            "nfsmount",
+            "serve", "nfs",
             "gdrive:",
-            "/Volumes/Google Drive",
-            "--volname", "Google Drive",
+            "--addr", "127.0.0.1:0",
             "--vfs-cache-mode", "full",
             "--vfs-cache-max-size", "5G",
             "--vfs-cache-max-age", "24h",
@@ -52,7 +51,6 @@ struct CommandBuilderTests {
             "--rc", "--rc-addr", "127.0.0.1:0",
             "--log-file", "/tmp/logs/drive.log",
             "--log-level", "INFO",
-            "-o", "soft,timeo=600,retrans=2",
         ])
     }
 
@@ -70,8 +68,11 @@ struct CommandBuilderTests {
         #expect(args.contains("64M"))
         #expect(args.contains { $0 == "--vfs-read-chunk-size-limit" })
         #expect(args.contains("2M"))
-        #expect(args.contains("-o"))
-        #expect(args.contains("soft,timeo=600,retrans=2"))
+        #expect(args.contains("serve"))
+        #expect(args.contains("nfs"))
+        // The soft-mount options ride on OpenMount's mount_nfs call now,
+        // not on the rclone serve command.
+        #expect(!args.contains("-o"))
     }
 
     @Test func fuseMountUsesMountSubcommand() {
@@ -105,7 +106,7 @@ struct CommandBuilderTests {
             logFile: "/log",
         cacheDir: "/cache"
         )
-        #expect(args[3] == "gdrive_crypt:")
+        #expect(args[4] == "gdrive_crypt:")
     }
 
     @Test func cryptDriveWithStoredSectionMountsThatSection() {
@@ -120,7 +121,7 @@ struct CommandBuilderTests {
             logFile: "/log",
         cacheDir: "/cache"
         )
-        #expect(args[3] == "gdrive_crypt-2:")
+        #expect(args[4] == "gdrive_crypt-2:")
     }
 
     @Test func subfolderDriveMountsTheRemotePath() {
@@ -128,7 +129,7 @@ struct CommandBuilderTests {
         drive.remotePath = "Photos/2026"
         #expect(drive.mountedRemote == "gdrive:Photos/2026")
         let args = RcloneService.mountArguments(drive: drive, backend: .nfs, configPath: "/conf", logFile: "/log", cacheDir: "/cache")
-        #expect(args[3] == "gdrive:Photos/2026")
+        #expect(args[4] == "gdrive:Photos/2026")
     }
 
     @Test func subfolderDriveWithCryptMountsTheOverlay() {
@@ -139,7 +140,7 @@ struct CommandBuilderTests {
         drive.remotePath = "Photos"
         #expect(drive.mountedRemote == "gdrive_crypt:")
         let args = RcloneService.mountArguments(drive: drive, backend: .nfs, configPath: "/conf", logFile: "/log", cacheDir: "/cache")
-        #expect(args[3] == "gdrive_crypt:")
+        #expect(args[4] == "gdrive_crypt:")
     }
 
     @Test func remotePathIsSanitizedForMount() {

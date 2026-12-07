@@ -305,6 +305,54 @@ struct RcloneServiceMoreTests {
         #expect(URLProtocolStub.requestedURLs.contains { $0.hasPrefix(quitPrefix) })
     }
 
+    @MainActor
+    @Test func startMountTimesOutWhenTheNFSServerNeverAnnounces() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let drive = makeDrive(fx)
+        let logFile = fx.root.appendingPathComponent("mount.log")
+        // Serves nothing, stays alive: the port wait must fail bounded.
+        let script = """
+        #!/bin/bash
+        case "$*" in
+          *"--log-file"*)
+            log=""
+            prev=""
+            for a in "$@"; do
+              if [ "$prev" = "--log-file" ]; then log="$a"; fi
+              prev="$a"
+            done
+            echo "2026/12/01 10:00:00 INFO : serving, never announcing" >> "$log"
+            exec sleep 30
+            ;;
+        esac
+        exit 0
+        """
+        let binaries = fx.fakeBinaries([
+            "rclone-mount": script,
+            "mount": "#!/bin/bash\nexit 0",
+            "mount_nfs": "#!/bin/bash\nexit 0",
+        ])
+        let service = RcloneService(
+            configURL: fx.root.appendingPathComponent("rclone.conf"),
+            binaries: binaries
+        )
+        await service.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone-mount"))
+
+        do {
+            _ = try await service.startMount(
+                drive: drive,
+                backend: .nfs,
+                rc: RCCredentials(user: "u", password: "p"),
+                logFile: logFile,
+                nfsPortTimeout: 0.5
+            ) { _ in }
+            Issue.record("expected the NFS-port timeout")
+        } catch let error as RcloneError {
+            #expect(error.localizedDescription.contains("did not start its NFS server"))
+        }
+    }
+
     // MARK: - Binary resolution
 
     @MainActor
@@ -673,7 +721,8 @@ struct RcloneServiceMoreTests {
             done
             echo "2026/12/01 10:00:00 INFO : Mount succeeded" >> "$log"
             echo "RCUSER=$RCLONE_RC_USER" >> "$log"
-            exec sleep 6
+            echo "2026/12/01 10:00:00 NOTICE : NFS Server running at 127.0.0.1:53530/" >> "$log"
+            exec sleep 30
             ;;
         esac
         exit 0
@@ -681,6 +730,7 @@ struct RcloneServiceMoreTests {
         let binaries = fx.fakeBinaries([
             "rclone-mount": script,
             "mount": "#!/bin/bash\necho \"gdrive: on \(normalized) (nfs, nodev): mounted\"",
+            "mount_nfs": "#!/bin/bash\ntouch \"\(fx.root.path)/mounted-Media\"\nexit 0",
         ])
         let service = RcloneService(
             configURL: fx.root.appendingPathComponent("rclone.conf"),
@@ -689,7 +739,7 @@ struct RcloneServiceMoreTests {
         await service.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone-mount"))
 
         let lines = LineCollector()
-        let spawn = try service.startMount(
+        let spawn = try await service.startMount(
             drive: drive,
             backend: .nfs,
             rc: RCCredentials(user: "mountuser", password: "mountpass"),
@@ -712,11 +762,13 @@ struct RcloneServiceMoreTests {
         #expect(lines.snapshot().contains { $0.contains("Mount succeeded") })
         #expect(lines.snapshot().contains { $0.contains("RCUSER=mountuser") })
 
-        // The mount argv: nfs engine, remote, mount path, volname, rc flags.
+        // The mount argv: the serve command + the branded mount happens
+        // separately through mount_nfs.
         let calls = fx.rcloneCalls().dropFirst() // first entry is the version probe
         #expect(calls.count == 1)
         let args = calls.first ?? ""
-        #expect(args.contains("nfsmount gdrive: \(mountPath) --volname Test Drive"))
+        #expect(args.contains("serve nfs gdrive:"))
+        #expect(args.contains("--addr 127.0.0.1:0"))
         #expect(args.contains("--rc --rc-addr 127.0.0.1:0"))
 
         spawn.process.terminate()
@@ -738,7 +790,7 @@ struct RcloneServiceMoreTests {
         await service.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone-bad"))
 
         do {
-            _ = try service.startMount(
+            _ = try await service.startMount(
                 drive: drive,
                 backend: .nfs,
                 rc: RCCredentials(user: "u", password: "p"),

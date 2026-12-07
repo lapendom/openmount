@@ -41,6 +41,7 @@ struct Fixtures {
             diskutil: bin.appendingPathComponent("diskutil").path,
             umount: bin.appendingPathComponent("umount").path,
             mount: bin.appendingPathComponent("mount").path,
+            mountNfs: bin.appendingPathComponent("mount_nfs").path,
             pgrep: bin.appendingPathComponent("pgrep").path,
             ps: bin.appendingPathComponent("ps").path,
             xattr: bin.appendingPathComponent("xattr").path,

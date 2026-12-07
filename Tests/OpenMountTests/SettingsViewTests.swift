@@ -255,8 +255,9 @@ struct SettingsViewTests {
               prev="$a"
             done
             echo "2026/12/01 10:00:00 INFO : Mount succeeded" >> "$log"
+            echo "2026/12/01 10:00:00 NOTICE : NFS Server running at 127.0.0.1:53531/" >> "$log"
             touch "\(marker)"
-            exec sleep 6
+            exec sleep 30
             ;;
         esac
         exit 0
@@ -268,7 +269,7 @@ struct SettingsViewTests {
         fi
         exit 0
         """
-        return fx.fakeBinaries(["rclone-mount": mountScript, "mount": tableScript])
+        return fx.fakeBinaries(["rclone-mount": mountScript, "mount": tableScript, "mount_nfs": "#!/bin/bash\ntouch \"\(marker)\"\nexit 0"])
     }
 
     private func makeLoginItem(enabled: Bool = false) -> LoginItemManager {
@@ -810,6 +811,7 @@ struct SettingsViewTests {
             done
             echo "2026/12/01 10:00:00 INFO : Mount succeeded" >> "$log"
             echo "NOTICE : Serving remote control on http://127.0.0.1:4343/" >> "$log"
+            echo "NOTICE : NFS Server running at 127.0.0.1:4343/" >> "$log"
             touch "\(marker)"
             exec sleep 40
             ;;
@@ -828,7 +830,7 @@ struct SettingsViewTests {
             (200, #"{"diskCache":{"bytesUsed":5242880}}"#), for: stubPrefix + "vfs/stats")
         defer { URLProtocolStub.removeResponse(for: stubPrefix + "vfs/stats") }
 
-        let binaries = fx.fakeBinaries(["rclone-mount": mountScript, "mount": tableScript])
+        let binaries = fx.fakeBinaries(["rclone-mount": mountScript, "mount": tableScript, "mount_nfs": "#!/bin/bash\ntouch \"\(marker)\"\nexit 0"])
         let store = ConfigStore(directory: fx.root)
         let rclone = RcloneService(
             configURL: fx.root.appendingPathComponent("rclone.conf"), binaries: binaries)

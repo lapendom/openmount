@@ -29,7 +29,7 @@ struct MountManagerSlowTests {
             #"ROOT="\#(root.path)""#,
             #"echo "$@" >> "$ROOT/rclone-calls.log""#,
             #"case "$*" in"#,
-            #"  *" nfsmount "*|*" mount "*)"#,
+            #"  *" serve nfs "*|*" nfsmount "*|*" mount "*)"#,
             #"    log=""; prev="""#,
             #"    for a in "$@"; do"#,
             #"      if [ "$prev" = "--log-file" ]; then log="$a"; fi"#,
@@ -40,8 +40,8 @@ struct MountManagerSlowTests {
         case "sticky":
             lines += [
                 "    sleep 0.2",
-                #"    { echo "2026/12/01 10:00:00 NOTICE : Serving remote control on http://127.0.0.1:\#(port)/"; } >> "$log""#,
-                #"    touch "$ROOT/\#(flagName)""#,
+                #"    { echo "2026/12/01 10:00:00 NOTICE : Serving remote control on http://127.0.0.1:\#(port)/"; echo "2026/12/01 10:00:00 NOTICE : NFS Server running at 127.0.0.1:\#(port)/"; } >> "$log""#,
+                #"    echo "$*" | grep -q " serve nfs " || touch "$ROOT/\#(flagName)""#,
                 #"    trap 'exit 143' TERM"#,
                 "    _om_wait=0",
                 #"    while [ $_om_wait -lt 3000 ]; do sleep 0.1; _om_wait=$((_om_wait + 1)); done"#,
@@ -50,8 +50,8 @@ struct MountManagerSlowTests {
             lines += [
                 #"    rm -f "$ROOT/unmounted-flag""#,
                 "    sleep 0.2",
-                #"    { echo "2026/12/01 10:00:00 NOTICE : Serving remote control on http://127.0.0.1:\#(port)/"; } >> "$log""#,
-                #"    touch "$ROOT/\#(flagName)""#,
+                #"    { echo "2026/12/01 10:00:00 NOTICE : Serving remote control on http://127.0.0.1:\#(port)/"; echo "2026/12/01 10:00:00 NOTICE : NFS Server running at 127.0.0.1:\#(port)/"; } >> "$log""#,
+                #"    echo "$*" | grep -q " serve nfs " || touch "$ROOT/\#(flagName)""#,
                 "    _om_wait=0",
                 #"    while [ $_om_wait -lt 3000 ]; do"#,
                 #"      [ -f "$ROOT/unmounted-flag" ] && exit 0"#,
@@ -120,6 +120,14 @@ struct MountManagerSlowTests {
         let path = mountPath ?? fx.root.appendingPathComponent("Vol").path
         var scripts = extraScripts
         scripts["rclone"] = fakeRcloneScript(root: fx.root, mountMode: mountMode, port: rcPort, mountPath: path)
+        if scripts["mount_nfs"] == nil {
+            scripts["mount_nfs"] = [
+                "#!/bin/bash",
+                #"echo "$@" >> "\#(fx.root.path)/mount-nfs-calls.log""#,
+                #"touch "\#(fx.root.path)/mounted-$(basename "${@: -1}")""#,
+                "exit 0",
+            ].joined(separator: "\n") + "\n"
+        }
         if scripts["diskutil"] == nil {
             scripts["diskutil"] = diskutilScript(root: fx.root, mountPath: path)
         }

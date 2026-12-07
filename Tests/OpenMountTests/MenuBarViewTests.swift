@@ -582,7 +582,7 @@ struct MenuBarViewTests {
         ROOT="\(fx.root.path)"
         case "$*" in
           *version*) echo "rclone v1.66.0" ;;
-          *" nfsmount "*)
+          *" serve nfs "*|*" nfsmount "*)
             log=""; prev=""
             for a in "$@"; do
               if [ "$prev" = "--log-file" ]; then log="$a"; fi
@@ -590,7 +590,7 @@ struct MenuBarViewTests {
             done
             echo "2026/12/01 10:00:00 NOTICE : Serving remote control on http://127.0.0.1:49321/" >> "$log"
             echo "2026/12/01 10:00:00 NOTICE : NFS Server running at 127.0.0.1:5353" >> "$log"
-            touch "$ROOT/mounted-flag"
+            echo "$*" | grep -q " serve nfs " || touch "$ROOT/mounted-flag"
             _om_wait=0
             while [ $_om_wait -lt 3000 ]; do
               [ -f "$ROOT/unmounted-flag" ] && exit 0
@@ -616,6 +616,12 @@ struct MenuBarViewTests {
             "rclone": rcloneScript,
             "mount": mountScript,
             "diskutil": diskutilScript,
+            "mount_nfs": """
+        #!/bin/bash
+        echo "mount_nfs $@" >> "\(fx.root.path)/mount-nfs-calls.log"
+        touch "\(fx.root.path)/mounted-flag"
+        exit 0
+        """,
         ])
         let stubPrefix = "http://127.0.0.1:49321"
         URLProtocolStub.setResponse((200, #"{"result":{"":"OK","Sub":"OK"}}"#), for: stubPrefix + "/vfs/refresh")

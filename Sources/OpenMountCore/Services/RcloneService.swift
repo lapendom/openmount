@@ -375,9 +375,21 @@ final class RcloneService: ObservableObject {
         cacheDir: String
     ) -> [String] {
         var args = ["--config", configPath]
-        args.append(backend == .fuse ? "mount" : "nfsmount")
-        args += [drive.mountedRemote, drive.mountPath]
-        args += ["--volname", drive.name]
+        if backend == .fuse {
+            args.append("mount")
+            args += [drive.mountedRemote, drive.mountPath]
+            args += ["--volname", drive.name]
+        } else {
+            // NFS: rclone SERVES the remote and OpenMount performs the
+            // mount itself. rclone's integrated nfsmount hardcodes
+            // "localhost" as the server in the mount spec (Finder shows
+            // it in Get Info / eject dialogs); by calling mount_nfs
+            // ourselves we mount through a branded host alias instead.
+            // The mount options (-o soft,timeo,...) ride on the
+            // mount_nfs invocation in startMount.
+            args += ["serve", "nfs", drive.mountedRemote]
+            args += ["--addr", "127.0.0.1:0"]
+        }
 
         if drive.readOnly {
             args.append("--read-only")
@@ -419,20 +431,10 @@ final class RcloneService: ObservableObject {
         args += ["--log-file", logFile]
         args += ["--log-level", "INFO"]
 
-        // NFS soft mount: a dead/slow backend surfaces an I/O error after
-        // bounded retries (timeo is tenths of a second: 100 = 10 s per
-        // attempt, x3 retrans) instead of hanging Finder forever on a
-        // hard mount. Verified: 1 KB read against a dead backend errors
-        // in seconds vs infinite hang on hard.
-        if backend == .nfs {
-            // Patient soft mounts: a per-attempt timeout of 60 s (timeo
-            // is deciseconds) and 2 attempts absorb cloud-backend
-            // latency spikes - token refresh, API rate-limit backoff -
-            // instead of converting them into retransmit storms and
-            // "server connection interrupted" errors. Softness is kept:
-            // a dead server still fails bounded (~2 min), never hangs.
-            args += ["-o", "soft,timeo=600,retrans=2"]
-        }
+        // NOTE: the NFS soft-mount options (patient timeo/retrans, the
+        // hard-won storm fix) are NOT rclone flags anymore - they ride on
+        // OpenMount's own mount_nfs invocation in startMount, which also
+        // carries the branded server name in the mount spec.
 
         let extra = drive.extraArguments.split(whereSeparator: { $0 == " " || $0 == "\t" })
         if !extra.isEmpty {
@@ -447,6 +449,14 @@ final class RcloneService: ObservableObject {
     /// drive names that are prefixes of each other ("Drive" vs "Drive 2").
     nonisolated static func processSignature(drive: CloudDrive) -> String {
         "\(drive.mountedRemote) \(drive.mountPath) --volname"
+    }
+
+    /// The rclone command-line signatures that identify this drive's
+    /// process: the current "serve nfs" shape plus the legacy
+    /// "nfsmount" shape (drives mounted before the branded-server
+    /// update keep running under it until their next remount).
+    nonisolated static func processSignatures(drive: CloudDrive) -> [String] {
+        ["serve nfs \(drive.mountedRemote)", processSignature(drive: drive)]
     }
 
     // MARK: Mount lifecycle primitives
@@ -468,13 +478,18 @@ final class RcloneService: ObservableObject {
     /// (verified). RC credentials ride in the environment, not argv.
     /// The tail is opened BEFORE the spawn: a failed spawn then only stops
     /// an empty tail, never orphans a running rclone.
+    /// - serverName: the host name used in the mount_nfs spec (Finder's
+    ///   "Server" field). "OpenMount" when the hosts alias is in place,
+    ///   "localhost" as the graceful fallback.
     func startMount(
         drive: CloudDrive,
         backend: ResolvedBackend,
         rc: RCCredentials,
         logFile: URL,
+        serverName: String = "localhost",
+        nfsPortTimeout: TimeInterval = 15,
         onLine: @escaping @Sendable (String) -> Void
-    ) throws -> MountSpawn {
+    ) async throws -> MountSpawn {
         let binary = try requireBinary()
 
         // Fresh, private log file per mount session.
@@ -501,11 +516,62 @@ final class RcloneService: ObservableObject {
             let environment = ["RCLONE_RC_USER": rc.user, "RCLONE_RC_PASS": rc.password]
             Log.mount.info("Spawning rclone \(backend.rawValue) mount for \(drive.name, privacy: .public)")
             let process = try LiveProcess(program: binary, arguments: args, environment: environment)
+            if backend == .nfs {
+                // Serve-and-mount: wait for rclone's NFS notice, then
+                // perform the mount ourselves so the spec carries the
+                // branded server name (rclone's nfsmount hardcodes
+                // "localhost").
+                let port = try await waitForNFSPort(logFile: logFile, process: process, timeout: nfsPortTimeout)
+                try await mountNFSShare(
+                    drive: drive, port: port, serverName: serverName)
+            }
             return MountSpawn(process: process, logTail: logTail, logFile: logFile)
         } catch {
             logTail.stop()
             throw error
         }
+    }
+
+    /// Polls the mount log until rclone reports the NFS server port;
+    /// fails fast (with the log tail) if the process dies first.
+    private func waitForNFSPort(logFile: URL, process: LiveProcess, timeout: TimeInterval) async throws -> Int {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if !process.isRunning {
+                throw RcloneError.mountProcessDied(
+                    output: Self.failureSummary(fromLog: Self.readLogFile(logFile)))
+            }
+            let text = Self.readLogFile(logFile)
+            for line in text.split(separator: "\n") {
+                if let port = Self.parseNFSPort(line: String(line)) {
+                    return port
+                }
+            }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let summary = Self.failureSummary(fromLog: Self.readLogFile(logFile))
+        throw RcloneError.unexpectedMountState(
+            "rclone did not start its NFS server within \(Int(timeout)) s.\(summary.isEmpty ? "" : "\n" + summary)")
+    }
+
+    /// Mounts the served share with the branded server spec. The kernel
+    /// mount options (patient soft mounts) ride here, not on rclone.
+    private func mountNFSShare(drive: CloudDrive, port: Int, serverName: String) async throws {
+        let spec = "\(serverName):/"
+        let arguments = [
+            "-o", "port=\(port)",
+            "-o", "mountport=\(port)",
+            "-o", "tcp",
+            "-o", "soft,timeo=600,retrans=2",
+            spec,
+            drive.mountPath,
+        ]
+        let outcome = try await Shell.run(binaries.mountNfs, arguments, timeout: 15)
+        guard outcome.succeeded else {
+            throw RcloneError.unexpectedMountState(
+                "Could not mount \(spec) at \(drive.mountPath): \(RcloneError.tail(of: outcome.stderr, lines: 3))")
+        }
+        Log.mount.info("Mounted \(spec, privacy: .public) at \(drive.mountPath, privacy: .public) (NFS port \(port, privacy: .public))")
     }
 
     /// Waits until the mount appears in the macOS mount table. Fails fast
@@ -680,7 +746,7 @@ final class RcloneService: ObservableObject {
     /// plus our config path, so prefix-named drives ("Drive" vs
     /// "Drive 2") never cross-match.
     func findRclonePids(drive: CloudDrive) async -> [Int32] {
-        let signature = Self.processSignature(drive: drive)
+        let signatures = Self.processSignatures(drive: drive)
         let configPath = configURL.path
         guard let outcome = try? await Shell.run(binaries.pgrep, ["-fl", "rclone"], timeout: 10) else {
             return []
@@ -690,7 +756,7 @@ final class RcloneService: ObservableObject {
             let line = String(rawLine)
             guard let separator = line.firstIndex(of: " "),
                   let pid = Int32(line[..<separator]) else { continue }
-            if line.contains(configPath) && line.contains(signature) {
+            if line.contains(configPath) && signatures.contains(where: line.contains) {
                 pids.append(pid)
             }
         }

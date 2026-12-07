@@ -47,17 +47,22 @@ struct MountManagerTests {
 
     private func mountBodyLines(root: URL, mode: FakeMountMode, port: Int, mountPaths: [String]) -> [String] {
         let matchCondition = mountPaths.map { #"[ "$a" = "\#($0)" ]"# }.joined(separator: " || ")
+        // In the serve-nfs flow the volume flag is touched by the
+        // mount_nfs FAKE (OpenMount mounts the share itself); the legacy
+        // nfsmount / FUSE mount path touches it here.
         let flagTouch = [
-            #"mp="""#,
-            #"for a in "$@"; do"#,
-            #"  if \#(matchCondition); then mp="$a"; fi"#,
-            #"done"#,
-            #"touch "$ROOT/mounted-$(basename "$mp")""#,
+            #"echo "$*" | grep -q " serve nfs " || {"#,
+            #"  mp="""#,
+            #"  for a in "$@"; do"#,
+            #"    if \#(matchCondition); then mp="$a"; fi"#,
+            #"  done"#,
+            #"  touch "$ROOT/mounted-$(basename "$mp")""#,
+            #"}"#,
         ]
         let notices = [
             "{",
             #"  echo "2026/12/01 10:00:00 NOTICE : Serving remote control on http://127.0.0.1:\#(port)/""#,
-            #"  echo "2026/12/01 10:00:00 NOTICE : NFS Server running at 127.0.0.1:5353""#,
+            #"  echo "2026/12/01 10:00:00 NOTICE : NFS Server running at 127.0.0.1:\#(port)/""#,
             #"} >> "$log""#,
         ]
         switch mode {
@@ -117,12 +122,13 @@ struct MountManagerTests {
                 "exit 1",
             ]
         case .hangUntilTerminated:
-            // Stays alive through every wait poll; the rollback's SIGTERM
-            // writes the kill marker (a mounted-* file, so the clears
-            // diskutil script cleans it) before the process exits, which
-            // makes the stale mount table entry appear exactly when the
-            // rollback probes it.
-            return [
+            // Announces the NFS server (the serve flow parses the notice
+            // before mounting), then stays alive through every wait poll;
+            // the rollback's SIGTERM writes the kill marker (a mounted-*
+            // file, so the clears diskutil script cleans it) before the
+            // process exits, which makes the stale mount table entry
+            // appear exactly when the rollback probes it.
+            return notices + [
                 #"trap 'touch "$ROOT/mounted-killed"; exit 143' TERM"#,
                 "_om_wait=0",
                 #"while [ $_om_wait -lt 3000 ]; do sleep 1; _om_wait=$((_om_wait + 1)); done"#,
@@ -165,7 +171,7 @@ struct MountManagerTests {
             #"[ -n "${OM_SPAWN_TRACE:-}" ] && echo "$(date +%s.%N) $$ $*" >> "$OM_SPAWN_TRACE""#,
             #"echo "$@" >> "$ROOT/rclone-calls.log""#,
             #"case "$*" in"#,
-            #"  *" nfsmount "*|*" mount "*)"#,
+            #"  *" serve nfs "*|*" nfsmount "*|*" mount "*)"#,
             #"    log=""; prev="""#,
             #"    for a in "$@"; do"#,
             #"      if [ "$prev" = "--log-file" ]; then log="$a"; fi"#,
@@ -269,6 +275,19 @@ struct MountManagerTests {
         return (["#!/bin/bash"] + lines).joined(separator: "\n") + "\n"
     }
 
+    /// mount_nfs fake: the app's own mount step for the serve-nfs flow.
+    /// Logs the invocation and touches the SAME volume flag convention
+    /// the mount-table fakes read (mounted-<basename of the mount path,
+    /// the last argument).
+    private func mountNfsScript(root: URL) -> String {
+        [
+            "#!/bin/bash",
+            #"echo "$@" >> "\#(root.path)/mount-nfs-calls.log""#,
+            #"touch "\#(root.path)/mounted-$(basename "${@: -1}")""#,
+            "exit 0",
+        ].joined(separator: "\n") + "\n"
+    }
+
     private func pgrepScript(lines: [String]) -> String {
         (["#!/bin/bash"] + lines.map { #"echo "\#($0)""# } + ["exit 0"]).joined(separator: "\n") + "\n"
     }
@@ -303,6 +322,9 @@ struct MountManagerTests {
         )
         if scripts["diskutil"] == nil {
             scripts["diskutil"] = diskutilScript(root: fx.root, mode: diskutil, mountPath: path)
+        }
+        if scripts["mount_nfs"] == nil {
+            scripts["mount_nfs"] = mountNfsScript(root: fx.root)
         }
         if scripts["mount"] == nil {
             scripts["mount"] = defaultMountTable(root: fx.root, rcloneMountPaths ?? [path])
@@ -453,8 +475,8 @@ struct MountManagerTests {
         #expect(FileManager.default.fileExists(atPath: logFile.path))
 
         let calls = fx.rcloneCalls().dropFirst() // the version probe ran first
-        let mountCall = calls.first { $0.contains("nfsmount") }
-        #expect(mountCall?.contains("nfsmount omremote: \(drive.mountPath) --volname Test Drive") == true)
+        let mountCall = calls.first { $0.contains("serve nfs") }
+        #expect(mountCall?.contains("serve nfs omremote:") == true)
 
         await manager.unmount(drive)
         #expect(manager.phase(for: drive.id) == .unmounted)
@@ -539,7 +561,7 @@ struct MountManagerTests {
         // The second mount must terminate the stale process first.
         await manager.mount(drive)
         #expect(manager.phase(for: drive.id) == .mounted)
-        let mountCalls = fx.rcloneCalls().filter { $0.contains("nfsmount") }
+        let mountCalls = fx.rcloneCalls().filter { $0.contains("serve nfs") }
         #expect(mountCalls.count == 2)
 
         await manager.unmount(drive)
@@ -625,7 +647,7 @@ struct MountManagerTests {
         #expect(message?.contains("Timed out waiting for the mount to appear at \(drive.mountPath)") == true)
         // The rollback terminated the spawned process and force-cleaned
         // the stale table entry.
-        #expect(fx.rcloneCalls().filter { $0.contains("nfsmount") }.count >= 1)
+        #expect(fx.rcloneCalls().filter { $0.contains("serve nfs") }.count >= 1)
         let diskCalls = readLines(fx.root.appendingPathComponent("diskutil-calls.log"))
         #expect(diskCalls.contains("diskutil unmount force \(drive.mountPath)"))
         #expect(!FileManager.default.fileExists(atPath: fx.root.appendingPathComponent("mounted-killed").path))
@@ -1334,6 +1356,131 @@ struct MountManagerTests {
         manager.openFolderInFinder(fx.root.appendingPathComponent("MissingFolder"))
         #expect(manager.phase(for: drive.id) == .unmounted)
         #expect(manager.runtime(for: drive.id).pid == nil)
+    }
+
+    // MARK: - Branded NFS server name
+
+    @MainActor
+    @Test func nfsMountSpecCarriesTheBrandedServerName() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let drive = makeDrive(fx)
+        let (manager, rclone, store) = makeHarness(fx, mountPath: drive.mountPath)
+        manager.serverNameProvider = { "OpenMount" }
+        await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
+        store.upsert(drive)
+
+        await manager.mount(drive)
+        #expect(manager.phase(for: drive.id) == .mounted)
+
+        // The mount_nfs invocation: the branded spec, the mount path,
+        // the port pair, tcp, and the patient soft-mount options.
+        let spec = readLines(fx.root.appendingPathComponent("mount-nfs-calls.log")).joined(separator: "\n")
+        #expect(spec.contains("OpenMount:/"))
+        #expect(spec.contains(drive.mountPath))
+        #expect(spec.contains("port=4242"))
+        #expect(spec.contains("mountport=4242"))
+        #expect(spec.contains("tcp"))
+        #expect(spec.contains("soft,timeo=600,retrans=2"))
+
+        await manager.unmount(drive)
+    }
+
+    @MainActor
+    @Test func nfsMountSpecFallsBackToTheLocalhostServerName() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let drive = makeDrive(fx)
+        let (manager, rclone, store) = makeHarness(fx, mountPath: drive.mountPath)
+        manager.serverNameProvider = { "localhost" }
+        await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
+        store.upsert(drive)
+
+        await manager.mount(drive)
+        #expect(manager.phase(for: drive.id) == .mounted)
+        let spec = readLines(fx.root.appendingPathComponent("mount-nfs-calls.log")).joined(separator: "\n")
+        #expect(spec.contains("localhost:/"))
+        #expect(!spec.contains("OpenMount:/"))
+
+        await manager.unmount(drive)
+    }
+
+    @MainActor
+    @Test func mountFailsWhenTheNFSHelperFails() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let drive = makeDrive(fx)
+        let (manager, rclone, store) = makeHarness(
+            fx,
+            mountPath: drive.mountPath,
+            extraScripts: [
+                "mount_nfs": "#!/bin/bash\necho \"mount_nfs: stale file handle\" >&2\nexit 1",
+            ]
+        )
+        await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
+        store.upsert(drive)
+
+        await manager.mount(drive)
+        let message = failedMessage(manager.phase(for: drive.id))
+        #expect(message?.contains("Could not mount") == true)
+        #expect(message?.contains("stale file handle") == true)
+    }
+
+    @Test func serverHostsAliasProbeBranches() throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        // Missing file -> false (the read-failure branch).
+        #expect(!ServerHostsAlias.present(hostsPath: fx.root.appendingPathComponent("nope").path))
+        // Present alias -> true; a different line -> false.
+        let hosts = fx.root.appendingPathComponent("hosts")
+        try "127.0.0.1\tlocalhost\n127.0.0.1\tOpenMount\n".write(
+            to: hosts, atomically: true, encoding: .utf8)
+        #expect(ServerHostsAlias.present(hostsPath: hosts.path))
+        try "127.0.0.1\tlocalhost\n".write(to: hosts, atomically: true, encoding: .utf8)
+        #expect(!ServerHostsAlias.present(hostsPath: hosts.path))
+    }
+
+    @Test func serverHostsAliasEnsureBranches() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        // Alias already present: the early return, no prompt.
+        let hosts = fx.root.appendingPathComponent("hosts")
+        try "127.0.0.1\tOpenMount\n".write(to: hosts, atomically: true, encoding: .utf8)
+        let early = await ServerHostsAlias.ensure(
+            osascriptPath: "/nonexistent/osascript", hostsPath: hosts.path)
+        #expect(early == "OpenMount")
+
+        // A working "privileged" helper appends the line and the
+        // re-probe confirms it.
+        let empty = fx.root.appendingPathComponent("empty-hosts")
+        try "".write(to: empty, atomically: true, encoding: .utf8)
+        let fakeOsa = fx.root.appendingPathComponent("fake-osascript")
+        let script = """
+        #!/bin/bash
+        # PrivilegedRunner invokes: osascript -e 'do shell script "<cmd>" ...'
+        # The second double-quoted field of the AppleScript source IS the
+        # shell command; cut extracts it without any quote escaping.
+        cmd=$(printf '%s' "$2" | cut -d'"' -f2)
+        # Emulate AppleScript's string unescaping (a real osascript
+        # decodes the \\ escapes before sh sees the command).
+        cmd=${cmd//\\\\\\\\/\\\\}
+        eval "$cmd"
+        exit 0
+        """
+        try script.write(to: fakeOsa, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755], ofItemAtPath: fakeOsa.path)
+        let branded = await ServerHostsAlias.ensure(
+            osascriptPath: fakeOsa.path, hostsPath: empty.path)
+        #expect(branded == "OpenMount")
+        #expect(ServerHostsAlias.present(hostsPath: empty.path))
+
+        // A failing helper: graceful localhost fallback.
+        let fresh = fx.root.appendingPathComponent("fresh-hosts")
+        try "".write(to: fresh, atomically: true, encoding: .utf8)
+        let fallback = await ServerHostsAlias.ensure(
+            osascriptPath: "/nonexistent/osascript", hostsPath: fresh.path)
+        #expect(fallback == "localhost")
     }
 
     // MARK: - Folder refresh
