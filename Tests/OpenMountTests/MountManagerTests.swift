@@ -1203,22 +1203,87 @@ struct MountManagerTests {
     }
 
     @MainActor
-    @Test func healthCheckRefreshesASurvivorThroughTheRCClient() async throws {
+    @Test func healthCheckLeavesSurvivorsAloneAndNeverRefreshesTheWholeTree() async throws {
         let fx = Fixtures()
         defer { fx.cleanup() }
+        let prefix = "http://127.0.0.1:49121"
+        URLProtocolStub.setResponse(
+            (200, #"{"result":{"":"OK"}}"#), for: prefix + "/vfs/refresh")
+        defer { URLProtocolStub.removeResponse(for: prefix + "/vfs/refresh") }
         let drive = makeDrive(fx)
-        let (manager, rclone, store) = makeHarness(fx, rcPort: 49121, mountPath: drive.mountPath)
+        let (manager, rclone, store) = makeHarness(
+            fx, rcPort: 49121, mountPath: drive.mountPath,
+            rcClientFactory: { port, creds in
+                RcloneRCClient(port: port, credentials: creds, session: StubbedSession.make())
+            }
+        )
         await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
         store.upsert(drive)
 
         await manager.mount(drive)
         #expect(manager.phase(for: drive.id) == .mounted)
+        let pidBefore = manager.runtime(for: drive.id).pid
 
-        // Still mounted: the survivor branch builds an RC client (the real
-        // one, loopback refused) and refreshes; nothing observable breaks.
+        URLProtocolStub.clearRequests(prefix: prefix)
         manager.handleNetworkChange(online: true)
-        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        // Past the network debounce settle window.
+        try? await Task.sleep(nanoseconds: 7_000_000_000)
+
+        // The survivor keeps serving untouched: same process, same phase,
+        // and NO whole-directory-cache refresh (the old refresh walked
+        // the entire remote tree, stalling NFS metadata ops for minutes
+        // and surfacing as a client retransmit storm - "server
+        // connections interrupted").
         #expect(manager.phase(for: drive.id) == .mounted)
+        #expect(manager.runtime(for: drive.id).pid == pidBefore)
+        #expect(!URLProtocolStub.requestedURLs.contains { $0 == prefix + "/vfs/refresh" })
+
+        await manager.unmount(drive)
+    }
+
+    @MainActor
+    @Test func networkFlapBurstCollapsesIntoOneHealthCheck() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let drive = makeDrive(fx)
+        let path = drive.mountPath
+        let normalizedPath = RcloneService.normalizeMountPath(path)
+        let flag = "mounted-\(URL(fileURLWithPath: path).lastPathComponent)"
+        let loggingMount = """
+        #!/bin/bash
+        echo "mount $@" >> "\(fx.root.path)/mount-calls.log"
+        [ -f "\(fx.root.path)/\(flag)" ] && echo "omsrc: on \(normalizedPath) (nfsv4): "
+        exit 0
+        """
+        let (manager, rclone, store) = makeHarness(
+            fx, mountPath: path,
+            extraScripts: ["mount": loggingMount]
+        )
+        await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
+        store.upsert(drive)
+        await manager.mount(drive)
+        #expect(manager.phase(for: drive.id) == .mounted)
+
+        func mountTableCalls() -> Int {
+            readLines(fx.root.appendingPathComponent("mount-calls.log")).filter { !$0.isEmpty }.count
+        }
+        let before = mountTableCalls()
+
+        // An up-down-up-down-up burst inside the settle window.
+        manager.handleNetworkChange(online: true)
+        manager.handleNetworkChange(online: false)
+        manager.handleNetworkChange(online: true)
+        manager.handleNetworkChange(online: false)
+        manager.handleNetworkChange(online: true)
+        #expect(manager.networkOnline)
+
+        // After the settle, exactly ONE health pass ran: each pass probes
+        // isMounted twice (raw path + realpath-normalized form = two
+        // mount-table execs), never one pass per transition.
+        let collapsed = await waitFor(10) { mountTableCalls() - before == 2 }
+        #expect(collapsed)
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        #expect(mountTableCalls() - before == 2)
 
         await manager.unmount(drive)
     }

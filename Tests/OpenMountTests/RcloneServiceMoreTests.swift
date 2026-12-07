@@ -294,21 +294,14 @@ struct RcloneServiceMoreTests {
         }
     }
 
-    @Test func rcClientRefreshAndQuitSwallowFailures() async {
-        let refreshPrefix = "http://127.0.0.1:4247"
+    @Test func rcClientQuitSwallowsTransportFailures() async {
         let quitPrefix = "http://127.0.0.1:4248"
-        URLProtocolStub.setResponse((200, "{}"), for: refreshPrefix + "/vfs/refresh")
         URLProtocolStub.setResponse((500, "nope"), for: quitPrefix + "/core/quit")
-        defer {
-            URLProtocolStub.removeResponse(for: refreshPrefix + "/vfs/refresh")
-            URLProtocolStub.removeResponse(for: quitPrefix + "/core/quit")
-        }
+        defer { URLProtocolStub.removeResponse(for: quitPrefix + "/core/quit") }
 
-        await makeClient(port: 4247)!.refresh()
         await makeClient(port: 4248)!.quit()
-        // Both endpoints were actually hit (the failures are swallowed,
-        // not skipped).
-        #expect(URLProtocolStub.requestedURLs.contains { $0.hasPrefix(refreshPrefix) })
+        // The endpoint was actually hit (the failure is swallowed, not
+        // skipped).
         #expect(URLProtocolStub.requestedURLs.contains { $0.hasPrefix(quitPrefix) })
     }
 

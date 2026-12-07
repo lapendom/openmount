@@ -54,6 +54,8 @@ final class MountManager: ObservableObject {
     /// by the drain loop, cleared when that drain ends.
     private(set) var uploadDrainSkips: Set<UUID> = []
     private var healthCheckInFlight = false
+    /// Collapses network-flap bursts into a single delayed health check.
+    private var networkCheckDebounce: Task<Void, Never>?
 
     /// Builds the RC API client for a live mount. Injectable so tests can
     /// hand back a client on a stubbed URLProtocol session (the default
@@ -678,8 +680,19 @@ final class MountManager: ObservableObject {
 
     func handleNetworkChange(online: Bool) {
         networkOnline = online
+        networkCheckDebounce?.cancel()
         guard online, store.settings.remountOnWake else { return }
-        Task { await healthCheck() }
+        Log.mount.info("Network path is back; re-checking mounts after the settle window")
+        // A Wi-Fi/tailnet flap is up-down-up within seconds. Each
+        // transition used to spawn a health pass immediately; a burst
+        // stacked passes and mount-table execs. The debounce collapses
+        // any burst into ONE check once the path has been stable for
+        // 5 s.
+        networkCheckDebounce = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            await self.healthCheck()
+        }
     }
 
     /// Verifies every "mounted" drive is actually alive; remounts login
@@ -713,10 +726,15 @@ final class MountManager: ObservableObject {
                 } else {
                     setFailed(id, "The mount was lost during sleep or a network change.")
                 }
-            } else if let port = runtime(for: id).rcPort, let creds = rcCredentials[id],
-                      let client = rcClientFactory(port, creds) {
-                Task { await client.refresh() }
             }
+            // Survivors are left alone on purpose: the old code fired a
+            // whole-directory-cache refresh here (vfs/refresh with no
+            // dir walks the ENTIRE remote tree - minutes on a real
+            // Google Drive). While that ran, the dir-cache locks
+            // stalled NFS metadata ops and the client retransmit
+            // storm surfaced as "server connections interrupted".
+            // Listing drift self-heals via the 30-minute dir-cache TTL;
+            // the per-folder Refresh action covers explicit needs.
         }
     }
 

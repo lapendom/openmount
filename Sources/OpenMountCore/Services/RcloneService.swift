@@ -115,11 +115,6 @@ struct RcloneRCClient {
         try? await post("vfs/stats", as: VFSStats.self)
     }
 
-    /// Best-effort root directory refresh (used after sleep/wake; non-recursive).
-    func refresh() async {
-        try? await refreshDirectory("")
-    }
-
     /// Re-reads one directory's remote listing without touching the
     /// write-back cache. Pass "" to refresh the mount root.
     func refreshDirectory(_ path: String) async throws {
@@ -421,7 +416,13 @@ final class RcloneService: ObservableObject {
         // hard mount. Verified: 1 KB read against a dead backend errors
         // in seconds vs infinite hang on hard.
         if backend == .nfs {
-            args += ["-o", "soft,timeo=100,retrans=3"]
+            // Patient soft mounts: a per-attempt timeout of 60 s (timeo
+            // is deciseconds) and 2 attempts absorb cloud-backend
+            // latency spikes - token refresh, API rate-limit backoff -
+            // instead of converting them into retransmit storms and
+            // "server connection interrupted" errors. Softness is kept:
+            // a dead server still fails bounded (~2 min), never hangs.
+            args += ["-o", "soft,timeo=600,retrans=2"]
         }
 
         let extra = drive.extraArguments.split(whereSeparator: { $0 == " " || $0 == "\t" })

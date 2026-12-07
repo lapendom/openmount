@@ -50,7 +50,7 @@ struct CommandBuilderTests {
             "--rc", "--rc-addr", "127.0.0.1:0",
             "--log-file", "/tmp/logs/drive.log",
             "--log-level", "INFO",
-            "-o", "soft,timeo=100,retrans=3",
+            "-o", "soft,timeo=600,retrans=2",
         ])
     }
 
@@ -67,7 +67,7 @@ struct CommandBuilderTests {
         #expect(args.contains { $0 == "--vfs-read-ahead" })
         #expect(args.contains("64M"))
         #expect(args.contains("-o"))
-        #expect(args.contains("soft,timeo=100,retrans=3"))
+        #expect(args.contains("soft,timeo=600,retrans=2"))
     }
 
     @Test func fuseMountUsesMountSubcommand() {

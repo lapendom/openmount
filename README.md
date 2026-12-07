@@ -78,7 +78,8 @@ Everyday use:
 - Finder-friendly: ignores `.DS_Store` and `._` files; can skip
   `com.apple.*` extended attributes.
 - Auto-mount at login, sleep/wake and Wi-Fi drop resilience with
-  automatic remount, and mounts survive app restarts (relaunching
+  automatic remounts. Network flaps are debounced into one check and
+  surviving drives are never touched mid-session.
   adopts running mounts).
 - Safe unmount: before unmounting a drive, OpenMount waits for uploads
   still in flight to finish (bounded, skippable, with the pending count
