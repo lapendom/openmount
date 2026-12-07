@@ -33,6 +33,10 @@ struct MountManagerTests {
         /// Exit 1 after a delay with no flag and no log line (mount process
         /// died with an empty log: the lsd probe repairs the message).
         case diesQuietly(TimeInterval)
+        /// Mounts normally, then stays alive until the die flag appears,
+        /// then exits 3 (the exit-watcher scenario, clock-free: the test
+        /// sets the flag only after the mount has completed).
+        case diesOnFlagAfterMount
         /// Write an ERROR line into the mount log, then exit 1 after a
         /// delay (died with a log: failureSummary + log tail).
         case diesWithLog(TimeInterval)
@@ -100,8 +104,17 @@ struct MountManagerTests {
                     "_om_wait=0",
                     #"while [ $_om_wait -lt 3000 ]; do sleep 0.1; _om_wait=$((_om_wait + 1)); done"#,
                 ]
-        case .diesAfterMount(let seconds):
-            return ["sleep 0.2"] + notices + flagTouch + ["sleep \(seconds)", "exit 3"]
+        case .diesOnFlagAfterMount:
+            return ["sleep 0.2"] + notices + flagTouch + [
+                "_om_wait=0",
+                #"while [ $_om_wait -lt 3000 ]; do"#,
+                #"  [ -f "$ROOT/die-flag" ] && exit 3"#,
+                #"  [ ! -d "$ROOT" ] && exit 0"#,
+                "  sleep 0.1",
+                #"  _om_wait=$((_om_wait + 1))"#,
+                "done",
+                "exit 3",
+            ]
         case .diesQuietly(let seconds):
             return ["sleep \(seconds)", "exit 1"]
         case .diesWithLog(let seconds):
@@ -1335,10 +1348,10 @@ struct MountManagerTests {
         fx.killsLeakedProcessesOnCleanup = true
         let (manager, rclone, store) = makeHarness(
             fx,
-            // 3 s of fuse: under starved CI runners the serve+mount_nfs
-            // flow can take over a second; the death must land strictly
-            // AFTER the mount completes for the watcher path to engage.
-            mountMode: .diesAfterMount(3),
+            // Clock-free death: the fake exits 3 only after the test
+            // sets the die flag (post-mount), so no runner-speed race
+            // can flip this into the mount-failure path.
+            mountMode: .diesOnFlagAfterMount,
             mountPath: drive.mountPath
         )
         await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
@@ -1347,6 +1360,8 @@ struct MountManagerTests {
         await manager.mount(drive)
         #expect(manager.phase(for: drive.id) == .mounted)
 
+        // Death strictly AFTER the mount: set the flag now.
+        writeFlag(fx, "die-flag")
         let failed = await waitFor(10) { manager.phase(for: drive.id).isFailure }
         #expect(failed)
         let message = failedMessage(manager.phase(for: drive.id))
