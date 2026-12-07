@@ -82,6 +82,25 @@ final class MountManager: ObservableObject {
         self.logsDirectory = logs
     }
 
+    /// Test seam: drops the in-memory runtime/process/rc state exactly
+    /// like a relaunch (the persisted config, the credential store, and
+    /// the log files stay - a real relaunch does not delete logs).
+    func debugResetRuntimes() {
+        let ids = Set(statsPollers.keys).union(exitWatchers.keys).union(logTails.keys)
+        for id in ids {
+            exitWatchers[id]?.cancel()
+            exitWatchers[id] = nil
+            statsPollers[id]?.cancel()
+            statsPollers[id] = nil
+            logTails[id]?.stop()
+            logTails[id] = nil
+        }
+        runtimes = [:]
+        processes = [:]
+        rcCredentials = [:]
+        expectedExit = []
+    }
+
     func runtime(for id: UUID) -> DriveRuntime {
         runtimes[id] ?? DriveRuntime()
     }
@@ -143,6 +162,8 @@ final class MountManager: ObservableObject {
 
             let backend = drive.backend.resolved
             let rc = RCCredentials.random()
+            RCCredentialStore.record(
+                driveID: drive.id, user: rc.user, password: rc.password, in: store.directory)
             let ports = PortHolder()
             let buffer = logBuffers[id] ?? RingBuffer()
             let logFile = logsDirectory.appendingPathComponent("\(drive.id.uuidString).log")
@@ -258,6 +279,7 @@ final class MountManager: ObservableObject {
             }
 
             cleanupAfterUnmount(drive)
+            RCCredentialStore.remove(driveID: id, in: store.directory)
             updateRuntime(id) {
                 $0.phase = .unmounted
                 $0.pid = nil
@@ -506,13 +528,52 @@ final class MountManager: ObservableObject {
             }
             let pids = await rclone.findRclonePids(drive: drive)
             if let pid = pids.first {
-                updateRuntime(drive.id) {
-                    $0.phase = .mounted
-                    $0.pid = pid
-                    $0.isExternal = true
-                    $0.startedAt = Date()
+                // Full-feature adoption: parse the RC port from the log
+                // file, load the persisted credentials, and verify the RC
+                // actually answers. When every leg checks out, stats,
+                // health checks, the upload drain, and the graceful quit
+                // all work on a mount this process did not spawn.
+                let logFile = logsDirectory.appendingPathComponent("\(drive.id.uuidString).log")
+                let logText = RcloneService.readLogFile(logFile)
+                let port = logText
+                    .split(separator: "\n")
+                    .lazy
+                    .compactMap { RcloneService.parseRCPort(line: String($0)) }
+                    .first
+                let stored = RCCredentialStore.load(from: store.directory)[drive.id]
+                let creds = stored.map { RCCredentials(user: $0.user, password: $0.password) }
+                var reachable = false
+                if let port, let creds, let client = rcClientFactory(port, creds) {
+                    reachable = await client.stats() != nil
                 }
-                Log.mount.info("Adopted existing mount for \(drive.name, privacy: .public) (pid \(pid))")
+                if let port, let creds, reachable {
+                    updateRuntime(drive.id) {
+                        $0.phase = .mounted
+                        $0.pid = pid
+                        $0.isExternal = true
+                        $0.startedAt = Date()
+                        $0.rcPort = port
+                    }
+                    rcCredentials[drive.id] = creds
+                    installStatsPoller(for: drive)
+                    Log.mount.info("Adopted existing mount for \(drive.name, privacy: .public) (pid \(pid), RC \(port))")
+                } else {
+                    // Dark mount: still serving files but unmanageable (no
+                    // stats, no health check, no graceful quit) - the
+                    // zombie-mount state. Remount to restore control
+                    // instead of adopting it blind.
+                    Log.mount.info(
+                        "Reclaiming unmanaged mount for \(drive.name, privacy: .public) (pid \(pid), RC unreachable); remounting it"
+                    )
+                    updateRuntime(drive.id) {
+                        $0.phase = .mounted
+                        $0.pid = pid
+                        $0.isExternal = true
+                        $0.startedAt = Date()
+                    }
+                    await unmount(drive)
+                    await mount(drive)
+                }
             } else {
                 setFailed(
                     drive.id,

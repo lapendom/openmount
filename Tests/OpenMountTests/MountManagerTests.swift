@@ -780,6 +780,8 @@ struct MountManagerTests {
         // String-only /Volumes path: the drive is adopted from a fake mount
         // table and unmounted through fakes; no real /Volumes path is ever
         // created, listed, or removed (the fake mount binary only echoes).
+        let port = 47911
+        defer { URLProtocolStub.removeResponse(for: "http://127.0.0.1:\(port)/vfs/stats") }
         let volumePath = "/Volumes/OmTestAdopted"
         let (manager, _, store) = makeHarness(
             fx,
@@ -789,22 +791,26 @@ struct MountManagerTests {
                 "pgrep": pgrepScript(lines: [
                     "4000012 \(fx.root.path)/fake-bin/rclone --config \(fx.root.path)/rclone.conf nfsmount omremote: \(volumePath) --volname Adopted",
                 ]),
-            ]
+            ],
+            rcClientFactory: stubbedFactory
         )
         var drive = makeDrive(fx, name: "Adopted")
         drive.mountPath = volumePath
         store.upsert(drive)
         writeFlag(fx, "mounted-flag")
+        prepareAdoptionKit(fx, drive: drive, port: port)
 
         await manager.reconcileAtLaunch()
         #expect(manager.phase(for: drive.id) == .mounted)
         #expect(manager.runtime(for: drive.id).pid == 4000012)
         #expect(manager.runtime(for: drive.id).isExternal)
+        #expect(manager.runtime(for: drive.id).rcPort == port)
 
         await manager.unmount(drive)
         #expect(manager.phase(for: drive.id) == .unmounted)
         // The /Volumes guard kept the removal away from the real tree.
         #expect(!FileManager.default.fileExists(atPath: volumePath))
+        #expect(RCCredentialStore.load(from: fx.root)[drive.id] == nil)
     }
 
     // MARK: - Toggle and ejectAll
@@ -963,12 +969,41 @@ struct MountManagerTests {
         #expect(!FileManager.default.fileExists(atPath: fx.root.appendingPathComponent("mounted-Orphan").path))
     }
 
+
+    /// The adoption kit: everything reconciliation needs to adopt a mount
+    /// with full control (the RC port notice in the log, credentials in
+    /// the store, and a reachable stubbed RC). Unique port per caller so
+    /// parallel suites never read each other's canned responses.
+    @MainActor
+    private func prepareAdoptionKit(
+        _ fx: Fixtures, drive: CloudDrive, port: Int
+    ) {
+        let logs = fx.root.appendingPathComponent("logs", isDirectory: true)
+        try? FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+        try? "NOTICE : Serving remote control on http://127.0.0.1:\(port)/".write(
+            to: logs.appendingPathComponent("\(drive.id.uuidString).log"),
+            atomically: true, encoding: .utf8)
+        RCCredentialStore.record(driveID: drive.id, user: "kit", password: "kit", in: fx.root)
+        URLProtocolStub.setResponse(
+            (200, #"{"diskCache":{"bytesUsed":0,"uploadsQueued":0,"uploadsInProgress":0},"inUse":1}"#),
+            for: "http://127.0.0.1:\(port)/vfs/stats"
+        )
+    }
+
+    private func stubbedFactory(
+        _ port: Int?, _ creds: RCCredentials
+    ) -> RcloneRCClient? {
+        RcloneRCClient(port: port, credentials: creds, session: StubbedSession.make())
+    }
+
     // MARK: - Launch reconciliation
 
     @MainActor
     @Test func reconcileAdoptsAMountedDriveWhoseProcessStillExists() async throws {
         let fx = Fixtures()
         defer { fx.cleanup() }
+        let port = 47912
+        defer { URLProtocolStub.removeResponse(for: "http://127.0.0.1:\(port)/vfs/stats") }
         let drive = makeDrive(fx)
         let (manager, _, store) = makeHarness(
             fx,
@@ -979,10 +1014,12 @@ struct MountManagerTests {
                     "4000001 \(fx.root.path)/fake-bin/rclone --config \(fx.root.path)/rclone.conf nfsmount omremote: \(drive.mountPath) --volname Test Drive",
                     "4000002 \(fx.root.path)/fake-bin/rclone --config /elsewhere/rclone.conf nfsmount omremote: \(drive.mountPath) --volname Test Drive",
                 ]),
-            ]
+            ],
+            rcClientFactory: stubbedFactory
         )
         store.upsert(drive)
         writeFlag(fx, "mounted-flag")
+        prepareAdoptionKit(fx, drive: drive, port: port)
 
         await manager.reconcileAtLaunch()
 
@@ -991,6 +1028,10 @@ struct MountManagerTests {
         #expect(runtime.pid == 4000001)
         #expect(runtime.isExternal)
         #expect(runtime.startedAt != nil)
+        #expect(runtime.rcPort == port)
+
+        await manager.unmount(drive)
+        #expect(RCCredentialStore.load(from: fx.root)[drive.id] == nil)
     }
 
     @MainActor

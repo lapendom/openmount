@@ -115,6 +115,9 @@ Under the hood:
   lines) used for health checks, cache stats, and post-wake refreshes.
 - Per-drive log files (mode 600, removed at unmount) for
   troubleshooting.
+- Mounts survive app restarts; relaunching adopts them with full
+  control (stats, health checks, graceful quit). A mount whose control
+  channel is unreachable is remounted to restore it.
 
 ## Requirements
 
@@ -269,8 +272,12 @@ sequenceDiagram
   unmount) and run with null stdio on purpose: this is what lets them
   survive the app quitting.
 - Quitting OpenMount leaves mounts running by default (like real
-  external drives); relaunching adopts them again. "Unmount all drives
-  when OpenMount quits" is available in Settings.
+  external drives); relaunching adopts them again. The RC credentials
+  that control them persist in
+  `~/Library/Application Support/OpenMount/rc-credentials.json`
+  (mode 600, removed at unmount). If a surviving mount cannot be
+  controlled (credentials or log lost), OpenMount remounts it.
+  "Unmount all drives when OpenMount quits" is available in Settings.
 
 ### NFS or FUSE (an advanced choice you can ignore)
 
