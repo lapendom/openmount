@@ -122,23 +122,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Center each utility window on the display under the mouse when
         // it first becomes key (once per open - later moves are the
         // user's).
-        positionedWindows = []
         NotificationCenter.default.addObserver(
             forName: NSWindow.didBecomeKeyNotification,
             object: nil,
             queue: .main
-        ) { [weak self] note in
+        ) { note in
             guard let window = note.object as? NSWindow,
-                  let titles = Self.utilityWindowTitles.first(where: { $0.contains(window.title) }) else { return }
-            _ = titles
-            guard let self, !self.positionedWindows.contains(ObjectIdentifier(window)) else { return }
-            self.positionedWindows.append(ObjectIdentifier(window))
+                  Self.utilityWindowTitles.contains(window.title) else { return }
             // Follow the active Space (multi-display with separate
             // Spaces): without this the window stays on the Space it was
-            // restored to - the "opens on the wrong display / nowhere"
-            // bug - and never surfaces on the display the user is on.
+            // restored to. Applied on EVERY open - openWindow on an
+            // existing window otherwise leaves it wherever it was (the
+            // "click + and nothing appears" bug).
             window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-            Self.centerOnMouseScreen(window)
+            // Bring it to the user: if the window is not visible on the
+            // screen under the mouse (off-screen or on the other
+            // display), move it there. Visible-on-this-screen = the
+            // user's own placement is respected.
+            let mouse = NSEvent.mouseLocation
+            if let mouseScreen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }),
+               !window.frame.intersects(mouseScreen.visibleFrame) {
+                Self.centerOnScreen(window, mouseScreen)
+            }
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
         }
@@ -153,26 +158,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { await model.startup() }
     }
 
-    private var positionedWindows: [ObjectIdentifier] = []
-
     /// Titles of the app's SwiftUI utility scenes.
     private static let utilityWindowTitles = [
-        ["New Connection", "OpenMount Settings", "Get Started"],
+        "New Connection", "OpenMount Settings", "Get Started",
     ]
 
-    /// Centers a window on the display that currently holds the mouse
-    /// (the display the user acted from); falls back to the main screen.
-    private static func centerOnMouseScreen(_ window: NSWindow) {
-        let location = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { NSMouseInRect(location, $0.frame, false) }
-            ?? NSScreen.main
-        guard let frame = screen?.visibleFrame else { return }
+    /// Centers a window on a screen's visible frame.
+    private static func centerOnScreen(_ window: NSWindow, _ screen: NSScreen) {
+        let frame = screen.visibleFrame
         let size = window.frame.size
-        let origin = NSPoint(
+        window.setFrameOrigin(NSPoint(
             x: frame.midX - size.width / 2,
             y: frame.midY - size.height / 2
-        )
-        window.setFrameOrigin(origin)
+        ))
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
