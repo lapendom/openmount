@@ -27,7 +27,7 @@ import ObjectiveC.runtime
 /// them (Swift Testing serializes MainActor code between suspensions and
 /// these tests have none).
 @MainActor
-@Suite
+@Suite(.serialized)
 struct ExclusionChallengeTests {
 
     // MARK: - Probe helpers (suite-local copies; see SettingsViewTests)
