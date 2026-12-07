@@ -742,25 +742,56 @@ struct AddConnectionViewTests {
         // asserted in production by the mount flow itself.
     }
 
-    @Test func editSeedExecutesAndGuardsById() {
+    @Test func editSeedFillsTheWizardFromTheDrive() {
+        var drive = CloudDrive(
+            name: "Media", remoteName: "gdrive", provider: .googleDrive,
+            mountPath: "/Users/you/mounts/Media")
+        drive.readOnly = true
+        drive.mountAtLogin = false
+
+        var state = WizardState()
+        AddConnectionView.seedForEditing(&state, from: drive)
+
+        #expect(state.editSeedDriveID == drive.id)
+        #expect(state.provider == .googleDrive)
+        #expect(state.volumeName == "Media")
+        #expect(state.useCustomMountPath)
+        #expect(state.customMountPath == "/Users/you/mounts/Media")
+        #expect(state.readOnly)
+        #expect(!state.mountAtLogin)
+        #expect(state.savedRemoteName == "gdrive")
+        #expect(state.step == .options)
+    }
+
+    @Test func editSeedCarriesTheCryptSettings() {
+        var drive = CloudDrive(
+            name: "Vault", remoteName: "gdrive", provider: .googleDrive,
+            mountPath: "/Volumes/Vault")
+        drive.crypt = CryptSettings(
+            filenameEncryption: .obfuscate, directoryNameEncryption: false,
+            usesFilenameSalt: true)
+
+        var state = WizardState()
+        AddConnectionView.seedForEditing(&state, from: drive)
+
+        #expect(state.cryptEnabled)
+        #expect(state.cryptFilenameEncryption == .obfuscate)
+        #expect(!state.cryptDirectoryNames)
+        #expect(state.cryptUseSalt)
+    }
+
+    @Test func initSeedsTheStateWhenAnEditingTargetIsProvided() {
         let fx = Fixtures()
         defer { fx.cleanup() }
         let world = makeWorld(fx)
-        var drive = CloudDrive(
+        let drive = CloudDrive(
             name: "Media", remoteName: "gdrive", provider: .googleDrive,
             mountPath: "/Volumes/Media")
-        drive.readOnly = true
 
         let view = makeView(fx, world, editingTarget: drive)
-        // The seed runs (the lines execute - covered); the @State writes
-        // land in the view's storage (copy-local reads in the probe
-        // harness return the initial values; onAppear drives the same
-        // function in the real app where the wrapper is installed).
-        view.seedForEditingIfRequested()
-        // A second call is a no-op via the id guard (the write to
-        // editSeedDriveID happened - proven by no crash and by the
-        // production onAppear path in the real-app session).
-        view.seedForEditingIfRequested()
+        #expect(view.stateForTesting.editSeedDriveID == drive.id)
+        #expect(view.stateForTesting.volumeName == "Media")
+        #expect(view.stateForTesting.savedRemoteName == "gdrive")
     }
 
     @Test func keyFilePanelIsConfiguredForSingleFileSelection() {

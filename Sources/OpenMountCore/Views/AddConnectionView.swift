@@ -253,6 +253,15 @@ struct AddConnectionView: View {
         self.pickKeyFile = pickKeyFile ?? Self.runKeyFilePanel
         self.pickMountDirectory = pickMountDirectory ?? Self.runMountDirectoryPanel
         self.editingTarget = editingTarget
+        // Edit mode: pre-fill the state AT INIT (the scene re-creates this
+        // view when the AppModel's editing target changes, so a fresh
+        // target re-seeds; no onAppear needed - an onAppear modifier on
+        // the body broke the appearance-modifier discovery the tests use).
+        if let editingTarget, state.editSeedDriveID == nil {
+            var seeded = state
+            Self.seedForEditing(&seeded, from: editingTarget)
+            _state = State(initialValue: seeded)
+        }
     }
 
     var body: some View {
@@ -270,9 +279,6 @@ struct AddConnectionView: View {
             }
             Divider()
             footer
-        }
-        .onAppear {
-            seedForEditingIfRequested()
         }
         .frame(minWidth: 600, minHeight: 560)
         .alert("Something went wrong", isPresented: Binding(
@@ -638,12 +644,9 @@ struct AddConnectionView: View {
     /// Test accessor for the wizard's current state.
     var stateForTesting: WizardState { state }
 
-    /// Edit mode: pre-fills the wizard from the AppModel's editing
-    /// target. Runs once per target (the drive id); a nil target or an
-    /// already-seeded id is a no-op.
-    func seedForEditingIfRequested() {
-        guard let drive = editingTarget,
-              state.editSeedDriveID != drive.id else { return }
+    /// Edit mode: pre-fills a wizard state from the drive being edited
+    /// (pure; the init applies it, tests verify it directly).
+    static func seedForEditing(_ state: inout WizardState, from drive: CloudDrive) {
         state.editSeedDriveID = drive.id
         state.provider = drive.provider
         state.volumeName = drive.name
