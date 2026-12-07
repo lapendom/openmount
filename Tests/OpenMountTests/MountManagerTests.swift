@@ -1335,7 +1335,10 @@ struct MountManagerTests {
         fx.killsLeakedProcessesOnCleanup = true
         let (manager, rclone, store) = makeHarness(
             fx,
-            mountMode: .diesAfterMount(1),
+            // 3 s of fuse: under starved CI runners the serve+mount_nfs
+            // flow can take over a second; the death must land strictly
+            // AFTER the mount completes for the watcher path to engage.
+            mountMode: .diesAfterMount(3),
             mountPath: drive.mountPath
         )
         await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
