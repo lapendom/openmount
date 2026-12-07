@@ -1,0 +1,213 @@
+name: Release
+
+# Builds, signs with the Developer ID, notarizes, staples, and publishes a
+# release for a vX.Y.Z tag. Inert until a tag is pushed. The
+# workflow_dispatch dry-run mode (build + package, no signing, no release)
+# exists so the pipeline can be exercised before the signing secrets are
+# configured: gh workflow run Release
+# (dry_run defaults to true: a real release happens only from a v* tag.)
+#
+# Required repo secrets (configure before the first tag):
+#   MACOS_CERTIFICATE_P12       base64 of the exported Developer ID Application .p12
+#   MACOS_CERTIFICATE_PASSWORD  the .p12 export password
+#   AC_API_KEY_ID               App Store Connect API key ID (notarytool)
+#   AC_API_KEY_ISSUER           App Store Connect API key issuer ID
+#   AC_API_KEY_CONTENT          base64 of the .p8 API key file
+# Notarization follows Apple's CI guidance (key-based auth, no stored
+# passwords). While the signing secrets are not configured, tag releases
+# publish UNSIGNED (ad-hoc) builds titled accordingly: the tap's cask
+# clears the quarantine attribute with an install-time disclosure, and
+# the release notes document the manual-download workaround. Once the
+# five secrets exist, releases sign, notarize, and staple automatically;
+# the published zip then contains the STAPLED app so Gatekeeper verifies
+# it offline.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and package only (no signing, no release)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Resolve the version
+        id: version
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            DRY=false
+          else
+            VERSION="0.0.0-dev$(date +%Y%m%d%H%M)"
+            DRY="${{ inputs.dry_run }}"
+          fi
+          # A dispatch that somehow carries dry_run=false stays a dry run:
+          # real releases happen only from tags.
+          if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then DRY=true; fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "dry_run=$DRY" >> "$GITHUB_OUTPUT"
+          echo "OpenMount $VERSION (dry run: $DRY)"
+
+      - name: Resolve the signing mode
+        id: signing
+        env:
+          HAS_P12: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+          HAS_P12_PWD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD != '' }}
+          HAS_KEY_ID: ${{ secrets.AC_API_KEY_ID != '' }}
+          HAS_ISSUER: ${{ secrets.AC_API_KEY_ISSUER != '' }}
+          HAS_KEY: ${{ secrets.AC_API_KEY_CONTENT != '' }}
+        run: |
+          COMPLETE=true
+          for name in HAS_P12 HAS_P12_PWD HAS_KEY_ID HAS_ISSUER HAS_KEY; do
+            [[ "${!name}" == "true" ]] || COMPLETE=false
+          done
+          if [[ "$COMPLETE" == "true" ]]; then
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Signing mode: Developer ID + notarization."
+          else
+            # Unsigned releases are allowed while the Apple Developer
+            # Program enrollment is pending. The tap's cask clears the
+            # quarantine attribute with an install-time disclosure (so
+            # brew users launch with no Gatekeeper prompt), and the
+            # release notes document the manual-download workaround.
+            # The moment the five secrets are configured, every later
+            # release signs and notarizes automatically.
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Signing secrets incomplete - publishing an UNSIGNED (ad-hoc) release titled accordingly. Configure MACOS_CERTIFICATE_P12, MACOS_CERTIFICATE_PASSWORD, AC_API_KEY_ID, AC_API_KEY_ISSUER, AC_API_KEY_CONTENT to switch to Developer ID + notarization automatically."
+          fi
+
+      - name: Stamp the bundle version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" Packaging/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" Packaging/Info.plist
+          # The stamped plist is copied into the bundle by `make app`; the
+          # committed plist keeps its own cadence (a bump PR per release is
+          # nice-to-have, never required for the artifact to be correct).
+
+      - name: Run the full test battery (a release ships only from green)
+        run: |
+          swift test
+          ./scripts/build.sh release
+          ./scripts/test.sh
+
+      - name: Assemble the app bundle
+        run: make app
+
+      - name: Import the Developer ID certificate
+        if: steps.version.outputs.dry_run == 'false' && steps.signing.outputs.signed == 'true'
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          CERTFILE=$(mktemp /tmp/certificate.p12.XXXXXX)
+          echo "$MACOS_CERTIFICATE_P12" | base64 --decode > "$CERTFILE"
+          # RUNNER_TEMP: the path never pre-exists, which
+          # security create-keychain requires (mktemp would pre-create it).
+          KEYCHAIN_FILE="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD=$(uuidgen)
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_FILE"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_FILE"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_FILE"
+          security import "$CERTFILE" -P "$MACOS_CERTIFICATE_PASSWORD" -A -T /usr/bin/codesign -k "$KEYCHAIN_FILE"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_FILE"
+          security list-keychains -d user -s "$KEYCHAIN_FILE" $(security list-keychains -d user | sed 's/"//g' | tr '\n' ' ')
+          rm -f "$CERTFILE"
+          echo "KEYCHAIN_FILE=$KEYCHAIN_FILE" >> "$GITHUB_ENV"
+
+      - name: Sign with the Developer ID and the hardened runtime
+        if: steps.version.outputs.dry_run == 'false' && steps.signing.outputs.signed == 'true'
+        run: |
+          IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN_FILE" \
+            | grep "Developer ID Application" | head -1 | sed -E 's/.*"(.*)".*/\1/')
+          if [ -z "$IDENTITY" ]; then
+            echo "::error::No Developer ID Application identity found in the signing keychain." >&2
+            exit 1
+          fi
+          echo "Signing with: $IDENTITY"
+          codesign --force --sign "$IDENTITY" \
+            --options runtime --timestamp \
+            --entitlements Packaging/entitlements.plist \
+            OpenMount.app
+          codesign --verify --strict --verbose=2 OpenMount.app
+          spctl -a -t exec --verbose=2 OpenMount.app
+
+      - name: Notarize and staple
+        if: steps.version.outputs.dry_run == 'false' && steps.signing.outputs.signed == 'true'
+        timeout-minutes: 30
+        env:
+          AC_API_KEY_ID: ${{ secrets.AC_API_KEY_ID }}
+          AC_API_KEY_ISSUER: ${{ secrets.AC_API_KEY_ISSUER }}
+          AC_API_KEY_CONTENT: ${{ secrets.AC_API_KEY_CONTENT }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          KEYFILE=$(mktemp /tmp/notary.p8.XXXXXX)
+          echo "$AC_API_KEY_CONTENT" | base64 --decode > "$KEYFILE"
+          # The notary needs the zipped app; the ticket lands on the app
+          # itself, which stapler attaches after approval.
+          SUBMIT_ZIP="/tmp/OpenMount-$VERSION-submit.zip"
+          ditto -c -k --sequesterRsrc --keepParent OpenMount.app "$SUBMIT_ZIP"
+          xcrun notarytool submit "$SUBMIT_ZIP" \
+            --key "$KEYFILE" --key-id "$AC_API_KEY_ID" --issuer "$AC_API_KEY_ISSUER" \
+            --wait
+          rm -f "$KEYFILE" "$SUBMIT_ZIP"
+          xcrun stapler staple OpenMount.app
+          xcrun stapler validate OpenMount.app
+          # The definitive Gatekeeper verdict: source=Notarized Developer ID.
+          spctl -a -t exec -vv OpenMount.app
+
+      - name: Package the stapled app
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          ZIP="OpenMount-$VERSION-macos.zip"
+          ditto -c -k --sequesterRsrc --keepParent OpenMount.app "$ZIP"
+          shasum -a 256 "$ZIP" | tee "$ZIP.sha256"
+          echo "ZIP=$ZIP" >> "$GITHUB_ENV"
+
+      - name: Publish the GitHub release
+        if: steps.version.outputs.dry_run == 'false' && startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          NOTES="docs/releases/v$VERSION.md"
+          TITLE="OpenMount v$VERSION"
+          if [[ "${{ steps.signing.outputs.signed }}" != "true" ]]; then
+            TITLE="OpenMount v$VERSION (unsigned)"
+          fi
+          ARGS=(create "$TAG" "$ZIP" "$ZIP.sha256" --title "$TITLE")
+          if [ -f "$NOTES" ]; then
+            ARGS+=(--notes-file "$NOTES")
+          else
+            ARGS+=(--notes "OpenMount $VERSION. See the commit log for details.")
+          fi
+          # Idempotent on re-runs: upload --clobber if the release exists.
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP" "$ZIP.sha256" --clobber
+          else
+            gh release "${ARGS[@]}"
+          fi
+
+      - name: Upload the dry-run artifact
+        if: steps.version.outputs.dry_run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenMount-${{ steps.version.outputs.version }}-unsigned
+          path: |
+            OpenMount-*-macos.zip
+            OpenMount-*-macos.zip.sha256
+          retention-days: 7

@@ -95,6 +95,23 @@ Think Mountain Duck or CloudMounter, but open source, native, and kext-less.
   OpenMount can install it with one admin prompt. macFUSE is detected and
   used only if you select the FUSE engine.
 
+## Install (Homebrew)
+
+```bash
+brew tap sulthonzh/tap
+brew trust sulthonzh/tap
+brew install --cask sulthonzh/tap/openmount
+```
+
+The release binary is ad-hoc signed while the Apple Developer Program
+enrollment is pending. The cask clears the macOS quarantine attribute at
+install time (Homebrew prints a short disclosure when it does), so the
+app launches without a Gatekeeper prompt; the download is sha256-pinned
+and built by public CI from fully public source. If you download the zip
+directly instead, allow the first launch under System Settings, Privacy
+and Security, Open Anyway, or run
+`xattr -d com.apple.quarantine /Applications/OpenMount.app`.
+
 ## Build and install
 
 You need Xcode Command Line Tools (`xcode-select --install`); full Xcode
