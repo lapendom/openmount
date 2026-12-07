@@ -197,6 +197,7 @@ struct DriveRow: View {
     /// Edit request handler (the popover's owner wires it to AppModel;
     /// tests inject a recorder).
     var onEditDrive: ((CloudDrive) -> Void)?
+    private let pickRefreshFolder: (CloudDrive) -> URL?
     @State private var showLog = false
     @State private var confirmRemoval = false
 
@@ -206,7 +207,8 @@ struct DriveRow: View {
         store: ConfigStore,
         mounts: MountManager,
         oauth: OAuthService,
-        onEditDrive: ((CloudDrive) -> Void)? = nil
+        onEditDrive: ((CloudDrive) -> Void)? = nil,
+        pickRefreshFolder: ((CloudDrive) -> URL?)? = nil
     ) {
         self.drive = drive
         self.runtime = runtime
@@ -214,6 +216,7 @@ struct DriveRow: View {
         self.store = store
         self.mounts = mounts
         self.oauth = oauth
+        self.pickRefreshFolder = pickRefreshFolder ?? Self.runRefreshFolderPanel
     }
 
     var body: some View {
@@ -293,6 +296,9 @@ struct DriveRow: View {
                 Button("Show Error Log") { showLog = true }
             }
             if runtime.phase == .mounted {
+                Button("Refresh Folder...") {
+                    chooseFolderToRefresh()
+                }
                 Button("Force Unmount") {
                     Task { await mounts.unmount(drive, force: true) }
                 }
@@ -335,6 +341,46 @@ struct DriveRow: View {
                 Text("Only this drive is removed; the account's sign-in is kept because \(others.count) other drive\(others.count == 1 ? "" : "s") still use\(others.count == 1 ? "s" : "") it. Files already uploaded to the cloud are untouched.")
             }
         }
+    }
+
+    private func chooseFolderToRefresh() {
+        guard mounts.canRefreshFolders(drive) else {
+            mounts.reportRefreshFailure(
+                drive,
+                RcloneError.unexpectedMountState("Eject and remount this drive in OpenMount to refresh folders.")
+            )
+            return
+        }
+        guard let folder = pickRefreshFolder(drive) else { return }
+        Task {
+            do {
+                try await mounts.refreshFolder(folder, on: drive)
+                mounts.openFolderInFinder(folder)
+            } catch {
+                mounts.reportRefreshFailure(drive, error)
+            }
+        }
+    }
+
+    /// Isolated folder picker for folder refresh so tests can stub selection
+    /// without running a live modal event loop.
+    static func runRefreshFolderPanel(for drive: CloudDrive) -> URL? {
+        let panel = refreshFolderPanel(for: drive)
+        guard panel.runModal() == .OK else { return nil }
+        return panel.url
+    }
+
+    static func refreshFolderPanel(for drive: CloudDrive) -> NSOpenPanel {
+        let panel = NSOpenPanel()
+        panel.title = "Refresh a Folder on \(drive.name)"
+        panel.message = "Choose a folder to reload its listing from the server."
+        panel.prompt = "Refresh"
+        panel.directoryURL = URL(fileURLWithPath: drive.mountPath, isDirectory: true)
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = false
+        return panel
     }
 
     /// The row's mount toggle binding. Internal so the probe harness can

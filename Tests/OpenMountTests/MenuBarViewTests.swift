@@ -124,14 +124,16 @@ struct MenuBarViewTests {
         _ fx: Fixtures,
         world: (store: ConfigStore, mounts: MountManager, dependencies: DependencyManager, oauth: OAuthService),
         drive: CloudDrive,
-        runtime: DriveRuntime
+        runtime: DriveRuntime,
+        pickRefreshFolder: ((CloudDrive) -> URL?)? = nil
     ) -> DriveRow {
         DriveRow(
             drive: drive,
             runtime: runtime,
             store: world.store,
             mounts: world.mounts,
-            oauth: world.oauth
+            oauth: world.oauth,
+            pickRefreshFolder: pickRefreshFolder
         )
     }
 
@@ -525,6 +527,117 @@ struct MenuBarViewTests {
     /// Records the last edit request.
     private final class EditRecorder: @unchecked Sendable {
         var last: CloudDrive?
+    }
+
+    @Test func driveRowMountedRefreshFolderActionsAndPanel() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let drive = makeDrive(fx, name: "Refresh Drive")
+        let panel = DriveRow.refreshFolderPanel(for: drive)
+        #expect(panel.canChooseDirectories)
+        #expect(!panel.canChooseFiles)
+        #expect(!panel.allowsMultipleSelection)
+        #expect(panel.directoryURL?.path == drive.mountPath)
+
+        // When canRefreshFolders is false, tapping Refresh Folder... records
+        // the re-mount guidance without opening NSOpenPanel.
+        let idleWorld = makeWorld(fx)
+        let idleRow = makeRow(
+            fx,
+            world: idleWorld,
+            drive: drive,
+            runtime: DriveRuntime(phase: .mounted, backend: .nfs),
+            pickRefreshFolder: { _ in
+                Issue.record("picker should not open when RC client is unavailable")
+                return nil
+            }
+        )
+        let idleButtons = ViewProbe.buttons(in: idleRow.body)
+        #expect(idleButtons.contains { $0.labelText == "Refresh Folder..." })
+        idleButtons.first { $0.labelText == "Refresh Folder..." }?.tap()
+        #expect(idleWorld.mounts.phase(for: drive.id) == .unmounted)
+
+        // Mounted drive with active RC: exercise cancel, valid refresh, and error.
+        let rcloneScript = """
+        #!/bin/bash
+        ROOT="\(fx.root.path)"
+        case "$*" in
+          *version*) echo "rclone v1.66.0" ;;
+          *" nfsmount "*)
+            log=""; prev=""
+            for a in "$@"; do
+              if [ "$prev" = "--log-file" ]; then log="$a"; fi
+              prev="$a"
+            done
+            echo "2026/12/01 10:00:00 NOTICE : Serving remote control on http://127.0.0.1:49321/" >> "$log"
+            echo "2026/12/01 10:00:00 NOTICE : NFS Server running at 127.0.0.1:5353" >> "$log"
+            touch "$ROOT/mounted-flag"
+            while [ ! -f "$ROOT/unmounted-flag" ]; do sleep 0.1; done
+            ;;
+        esac
+        """
+        let normalizedMount = RcloneService.normalizeMountPath(drive.mountPath)
+        let mountScript = """
+        #!/bin/bash
+        [ -f "\(fx.root.path)/mounted-flag" ] && echo "omsrc: on \(normalizedMount) (nfsv4): "
+        """
+        let diskutilScript = """
+        #!/bin/bash
+        rm -f "\(fx.root.path)/mounted-flag"
+        touch "\(fx.root.path)/unmounted-flag"
+        echo "Unmounted \(drive.mountPath)"
+        """
+        let binaries = fx.fakeBinaries([
+            "rclone": rcloneScript,
+            "mount": mountScript,
+            "diskutil": diskutilScript,
+        ])
+        let stubPrefix = "http://127.0.0.1:49321"
+        URLProtocolStub.setResponse((200, #"{"result":{"":"OK","Sub":"OK"}}"#), for: stubPrefix + "/vfs/refresh")
+        URLProtocolStub.setResponse((200, #"{"diskCache":{"bytesUsed":128}}"#), for: stubPrefix + "/vfs/stats")
+        defer {
+            URLProtocolStub.removeResponse(for: stubPrefix + "/vfs/refresh")
+            URLProtocolStub.removeResponse(for: stubPrefix + "/vfs/stats")
+        }
+
+        let store = ConfigStore(directory: fx.root)
+        let rclone = RcloneService(configURL: fx.root.appendingPathComponent("rclone.conf"), binaries: binaries)
+        let dependencies = DependencyManager(directory: fx.root, binaries: binaries)
+        let mounts = MountManager(
+            store: store,
+            rclone: rclone,
+            dependencies: dependencies,
+            rcClientFactory: { port, creds in
+                RcloneRCClient(port: port, credentials: creds, session: StubbedSession.make())
+            }
+        )
+        await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
+        await mounts.mount(drive)
+        #expect(mounts.phase(for: drive.id) == .mounted)
+        let mountedWorld = (store: store, mounts: mounts, dependencies: dependencies, oauth: OAuthService(binaries: binaries))
+        let mountedRuntime = mounts.runtime(for: drive.id)
+
+        // 1. Cancel picker.
+        let cancelRow = makeRow(fx, world: mountedWorld, drive: drive, runtime: mountedRuntime, pickRefreshFolder: { _ in nil })
+        ViewProbe.buttons(in: cancelRow.body).first { $0.labelText == "Refresh Folder..." }?.tap()
+
+        // 2. Pick a folder outside the drive to trigger catch -> reportRefreshFailure.
+        let outside = fx.root.appendingPathComponent("Outside", isDirectory: true)
+        let errRow = makeRow(fx, world: mountedWorld, drive: drive, runtime: mountedRuntime, pickRefreshFolder: { _ in outside })
+        ViewProbe.buttons(in: errRow.body).first { $0.labelText == "Refresh Folder..." }?.tap()
+        await waitFor { mounts.runtime(for: drive.id).lastError != nil }
+        #expect(mounts.runtime(for: drive.id).lastError != nil)
+        #expect(mounts.phase(for: drive.id) == .mounted)
+
+        // 3. Pick subfolder inside the drive -> refresh succeeds and clears warning.
+        let sub = URL(fileURLWithPath: drive.mountPath, isDirectory: true).appendingPathComponent("Sub", isDirectory: true)
+        let okRow = makeRow(fx, world: mountedWorld, drive: drive, runtime: mountedRuntime, pickRefreshFolder: { _ in sub })
+        ViewProbe.buttons(in: okRow.body).first { $0.labelText == "Refresh Folder..." }?.tap()
+        await waitFor { mounts.runtime(for: drive.id).lastError == nil }
+        #expect(mounts.runtime(for: drive.id).lastError == nil)
+        #expect(mounts.phase(for: drive.id) == .mounted)
+
+        await mounts.unmount(drive, force: true)
     }
 
     @Test func driveRowRemoveAlertSurfacesDeletionFailure() async {

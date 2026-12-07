@@ -82,15 +82,20 @@ struct RcloneRCClient {
         URL(string: "http://127.0.0.1:\(port)")!
     }
 
-    /// POSTs `{}` and decodes the JSON response into D.
-    func post<D: Decodable>(_ endpoint: String, as type: D.Type, timeout: TimeInterval = 4) async throws -> D {
+    /// POSTs a JSON object (empty by default) and decodes the JSON response into D.
+    func post<D: Decodable>(
+        _ endpoint: String,
+        body: [String: String] = [:],
+        as type: D.Type,
+        timeout: TimeInterval = 4
+    ) async throws -> D {
         var request = URLRequest(url: baseURL.appendingPathComponent(endpoint))
         request.httpMethod = "POST"
         request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let raw = "\(credentials.user):\(credentials.password)".data(using: .utf8) ?? Data()
         request.setValue("Basic \(raw.base64EncodedString())", forHTTPHeaderField: "Authorization")
-        request.httpBody = Data("{}".utf8)
+        request.httpBody = try JSONEncoder().encode(body)
 
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
@@ -110,16 +115,42 @@ struct RcloneRCClient {
         try? await post("vfs/stats", as: VFSStats.self)
     }
 
-    /// Recursively refreshes the directory cache (used after sleep/wake).
+    /// Best-effort root directory refresh (used after sleep/wake; non-recursive).
     func refresh() async {
-        struct EmptyReply: Decodable {}
-        _ = try? await post("vfs/refresh", as: EmptyReply.self, timeout: 30)
+        try? await refreshDirectory("")
+    }
+
+    /// Re-reads one directory's remote listing without touching the
+    /// write-back cache. Pass "" to refresh the mount root.
+    func refreshDirectory(_ path: String) async throws {
+        let reply = try await post(
+            "vfs/refresh",
+            body: path.isEmpty ? [:] : ["dir": path],
+            as: VFSRefreshReply.self,
+            timeout: 30
+        )
+        try reply.checkDirectory(path)
     }
 
     /// Emergency graceful stop. Only call after an unmount attempt.
     func quit() async {
         struct EmptyReply: Decodable {}
         _ = try? await post("core/quit", as: EmptyReply.self, timeout: 10)
+    }
+}
+
+/// RC `vfs/refresh` returns a per-directory status map (`{"result":{"dir":"OK"}}`);
+/// HTTP 200 can still carry a failure message for a missing or invalid path.
+struct VFSRefreshReply: Decodable, Equatable {
+    let result: [String: String]
+
+    func checkDirectory(_ path: String) throws {
+        guard let status = result[path] else {
+            throw RcloneError.rcTransport("rclone did not return a refresh result for this folder.")
+        }
+        guard status == "OK" else {
+            throw RcloneError.rcTransport(status)
+        }
     }
 }
 

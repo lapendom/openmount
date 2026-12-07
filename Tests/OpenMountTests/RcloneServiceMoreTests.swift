@@ -245,6 +245,55 @@ struct RcloneServiceMoreTests {
         #expect(stats == nil)
     }
 
+    @Test func rcClientRefreshDirectorySendsBodyAndChecksResult() async throws {
+        let recorded = LockedArray<(endpoint: String, body: [String: String])>()
+        let prefix = "http://127.0.0.1:4249"
+        RecordingURLProtocol.setHandler(forPrefix: prefix) { request, data in
+            let endpoint = request.url?.path ?? ""
+            let decoded = (data.flatMap { try? JSONDecoder().decode([String: String].self, from: $0) }) ?? [:]
+            recorded.append((endpoint, decoded))
+            let dir = decoded["dir"] ?? ""
+            if dir == "missing" {
+                return (200, #"{"result":{"missing":"directory not found"}}"#)
+            }
+            if dir == "empty-map" {
+                return (200, #"{"result":{}}"#)
+            }
+            let escaped = dir.replacingOccurrences(of: "\"", with: "\\\"")
+            return (200, #"{"result":{"\#(escaped)":"OK"}}"#)
+        }
+        defer { RecordingURLProtocol.removeHandler(forPrefix: prefix) }
+
+        let client = RcloneRCClient(
+            port: 4249,
+            credentials: RCCredentials(user: "rc-user", password: "rc-pass"),
+            session: RecordingURLProtocol.session()
+        )!
+
+        try await client.refreshDirectory("Photos/2026")
+        try await client.refreshDirectory("")
+        let entries = recorded.snapshot()
+        #expect(entries.count == 2)
+        #expect(entries[0].endpoint == "/vfs/refresh")
+        #expect(entries[0].body == ["dir": "Photos/2026"])
+        #expect(entries[1].endpoint == "/vfs/refresh")
+        #expect(entries[1].body.isEmpty)
+
+        do {
+            try await client.refreshDirectory("missing")
+            Issue.record("expected per-directory error to throw")
+        } catch let error as RcloneError {
+            #expect(error.errorDescription == "directory not found")
+        }
+
+        do {
+            try await client.refreshDirectory("empty-map")
+            Issue.record("expected missing result key to throw")
+        } catch let error as RcloneError {
+            #expect(error.errorDescription == "rclone did not return a refresh result for this folder.")
+        }
+    }
+
     @Test func rcClientRefreshAndQuitSwallowFailures() async {
         let refreshPrefix = "http://127.0.0.1:4247"
         let quitPrefix = "http://127.0.0.1:4248"

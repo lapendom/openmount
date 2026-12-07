@@ -1202,7 +1202,160 @@ struct MountManagerTests {
         // NSWorkspace.open returns false for a nonexistent path and opens
         // nothing; the call must simply not crash and change nothing.
         manager.openInFinder(drive)
+        manager.openFolderInFinder(fx.root.appendingPathComponent("MissingFolder"))
         #expect(manager.phase(for: drive.id) == .unmounted)
         #expect(manager.runtime(for: drive.id).pid == nil)
+    }
+
+    // MARK: - Folder refresh
+
+    @Test func relativeFolderPathComputesCleanRelativePathsAndRejectsOutsidePaths() throws {
+        let root = "/tmp/OpenMount Drive"
+        #expect(MountManager.relativeFolderPath(URL(fileURLWithPath: root), mountPath: root) == "")
+        #expect(MountManager.relativeFolderPath(URL(fileURLWithPath: "\(root)/实验 data/output"), mountPath: root) == "实验 data/output")
+        #expect(MountManager.relativeFolderPath(URL(fileURLWithPath: "\(root) 2/output"), mountPath: root) == nil)
+        #expect(MountManager.relativeFolderPath(URL(fileURLWithPath: "\(root)/../outside"), mountPath: root) == nil)
+
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let realDrive = fx.root.appendingPathComponent("RealDrive", isDirectory: true)
+        let sub = realDrive.appendingPathComponent("Nested", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        let linkDrive = fx.root.appendingPathComponent("LinkDrive", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: linkDrive, withDestinationURL: realDrive)
+        #expect(MountManager.relativeFolderPath(linkDrive.appendingPathComponent("Nested"), mountPath: realDrive.path) == "Nested")
+    }
+
+    @MainActor
+    @Test func refreshFolderRequiresActiveMountAndPathInsideDrive() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        var drive = makeDrive(fx)
+        let (manager, rclone, _) = makeHarness(
+            fx,
+            mountMode: .stickyToUnmount,
+            rcPort: 49221,
+            mountPath: drive.mountPath,
+            rcClientFactory: { port, creds in
+                RcloneRCClient(port: port, credentials: creds, session: StubbedSession.make())
+            }
+        )
+        #expect(!manager.canRefreshFolders(drive))
+        do {
+            try await manager.refreshFolder(URL(fileURLWithPath: drive.mountPath), on: drive)
+            Issue.record("expected inactive RC error")
+        } catch let error as RcloneError {
+            #expect(error.errorDescription == "Eject and remount this drive in OpenMount to refresh folders.")
+        }
+
+        await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
+        await manager.mount(drive)
+        #expect(manager.canRefreshFolders(drive))
+
+        let outside = fx.root.appendingPathComponent("Elsewhere")
+        do {
+            try await manager.refreshFolder(outside, on: drive)
+            Issue.record("expected outside-drive error")
+        } catch let error as RcloneError {
+            #expect(error.errorDescription == "Choose a folder inside \(drive.name).")
+        }
+
+        // reportRefreshFailure preserves mounted state and records a warning.
+        manager.reportRefreshFailure(drive, RcloneError.rcTransport("directory not found"))
+        #expect(manager.phase(for: drive.id) == .mounted)
+        #expect(manager.runtime(for: drive.id).lastError == "directory not found")
+
+        // Mid-teardown (.unmounting) and post-unmount (.unmounted) refresh
+        // errors are logged only and never flip the phase to .failed.
+        let unmountTask = Task { await manager.unmount(drive) }
+        let unmounting = await waitFor(5) { manager.phase(for: drive.id) == .unmounting }
+        #expect(unmounting)
+        manager.reportRefreshFailure(drive, RcloneError.rcTransport("late refresh"))
+        #expect(manager.phase(for: drive.id) == .unmounting)
+        await unmountTask.value
+
+        #expect(manager.phase(for: drive.id) == .unmounted)
+        manager.reportRefreshFailure(drive, RcloneError.rcTransport("disconnected"))
+        #expect(manager.phase(for: drive.id) == .unmounted)
+        drive.id = UUID()
+        #expect(!manager.canRefreshFolders(drive))
+    }
+
+    @MainActor
+    @Test func refreshFolderRefreshesParentAndTargetForNFSAndTargetOnlyForNonNFS() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let refreshDirs = LockedArray<String>()
+        let nfsPrefix = "http://127.0.0.1:49222"
+        let fusePrefix = "http://127.0.0.1:49223"
+        let handler: RecordingURLProtocol.Handler = { request, data in
+            if request.url?.path == "/vfs/stats" {
+                return (200, #"{"diskCache":{"bytesUsed":10}}"#)
+            }
+            if request.url?.path == "/core/quit" {
+                return (200, "{}")
+            }
+            let decoded = (data.flatMap { try? JSONDecoder().decode([String: String].self, from: $0) }) ?? [:]
+            let dir = decoded["dir"] ?? ""
+            refreshDirs.append(dir)
+            return (200, #"{"result":{"\#(dir)":"OK"}}"#)
+        }
+        RecordingURLProtocol.setHandler(forPrefix: nfsPrefix, handler)
+        RecordingURLProtocol.setHandler(forPrefix: fusePrefix, handler)
+        defer {
+            RecordingURLProtocol.removeHandler(forPrefix: nfsPrefix)
+            RecordingURLProtocol.removeHandler(forPrefix: fusePrefix)
+        }
+
+        let session = RecordingURLProtocol.session()
+        let nfsDrive = makeDrive(fx, name: "NFS Drive")
+        let (manager, rclone, _) = makeHarness(
+            fx,
+            rcPort: 49222,
+            mountPath: nfsDrive.mountPath,
+            rcClientFactory: { port, creds in
+                RcloneRCClient(port: port, credentials: creds, session: session)
+            }
+        )
+        await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
+        await manager.mount(nfsDrive)
+        #expect(manager.phase(for: nfsDrive.id) == .mounted)
+
+        let parentDir = URL(fileURLWithPath: nfsDrive.mountPath).appendingPathComponent("Team", isDirectory: true)
+        let nestedDir = parentDir.appendingPathComponent("Sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+
+        try await manager.refreshFolder(nestedDir, on: nfsDrive)
+        #expect(refreshDirs.snapshot() == ["Team", "Team/Sub"])
+
+        refreshDirs.removeAll()
+        try await manager.refreshFolder(URL(fileURLWithPath: nfsDrive.mountPath), on: nfsDrive)
+        #expect(refreshDirs.snapshot() == [""])
+        await manager.unmount(nfsDrive)
+
+        // Non-NFS (.fuse) refreshes only the target directory, never parent.
+        var fuseDrive = makeDrive(fx, name: "FUSE Drive")
+        fuseDrive.backend = .fuse
+        let (fuseManager, fuseRclone, _) = makeHarness(
+            fx,
+            rcPort: 49223,
+            mountPath: fuseDrive.mountPath,
+            rcClientFactory: { port, creds in
+                RcloneRCClient(port: port, credentials: creds, session: session)
+            }
+        )
+        await fuseRclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
+        await fuseManager.mount(fuseDrive)
+        #expect(fuseManager.phase(for: fuseDrive.id) == .mounted)
+
+        let fuseNested = URL(fileURLWithPath: fuseDrive.mountPath)
+            .appendingPathComponent("Team", isDirectory: true)
+            .appendingPathComponent("Sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: fuseNested, withIntermediateDirectories: true)
+
+        refreshDirs.removeAll()
+        try await fuseManager.refreshFolder(fuseNested, on: fuseDrive)
+        #expect(refreshDirs.snapshot() == ["Team/Sub"])
+        await fuseManager.unmount(fuseDrive)
     }
 }

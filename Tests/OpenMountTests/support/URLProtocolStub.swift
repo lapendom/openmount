@@ -133,3 +133,91 @@ actor StubLease {
         return result
     }
 }
+
+/// Request-inspecting URLProtocol stub keyed by URL prefix so parallel tests
+/// can assert POST JSON payloads without stepping on each other.
+final class RecordingURLProtocol: URLProtocol {
+    typealias Handler = @Sendable (URLRequest, Data?) -> (Int, String)
+    private static let lock = NSLock()
+    private static var handlers: [String: Handler] = [:]
+
+    static func setHandler(forPrefix prefix: String, _ handler: @escaping Handler) {
+        lock.lock()
+        handlers[prefix] = handler
+        lock.unlock()
+    }
+
+    static func removeHandler(forPrefix prefix: String) {
+        lock.lock()
+        handlers.removeValue(forKey: prefix)
+        lock.unlock()
+    }
+
+    static func session() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RecordingURLProtocol.self]
+        return URLSession(configuration: config)
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        var body = request.httpBody
+        if body == nil, let stream = request.httpBodyStream {
+            stream.open()
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            var data = Data()
+            while stream.hasBytesAvailable {
+                let count = stream.read(&buffer, maxLength: buffer.count)
+                if count <= 0 { break }
+                data.append(buffer, count: count)
+            }
+            stream.close()
+            body = data
+        }
+        let url = request.url?.absoluteString ?? ""
+        Self.lock.lock()
+        let fn = Self.handlers.first { url.hasPrefix($0.key) }?.value
+        Self.lock.unlock()
+        let (status, reply) = fn?(request, body) ?? (500, "{}")
+        guard let response = HTTPURLResponse(
+            url: request.url ?? URL(string: "http://stub")!,
+            statusCode: status,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "application/json"]
+        ) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(reply.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+/// Thread-safe Sendable accumulator for assertions inside @Sendable URLProtocol handlers.
+final class LockedArray<Element>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [Element] = []
+
+    func append(_ element: Element) {
+        lock.lock()
+        storage.append(element)
+        lock.unlock()
+    }
+
+    func snapshot() -> [Element] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+
+    func removeAll() {
+        lock.lock()
+        storage.removeAll()
+        lock.unlock()
+    }
+}

@@ -490,6 +490,70 @@ final class MountManager: ObservableObject {
         NSWorkspace.shared.open(url)
     }
 
+    func openFolderInFinder(_ url: URL) {
+        NSWorkspace.shared.open(url)
+    }
+
+    func canRefreshFolders(_ drive: CloudDrive) -> Bool {
+        activeClient(for: drive.id) != nil
+    }
+
+    /// Reloads a single mounted folder's remote listing via rclone RC
+    /// `vfs/refresh`. Path derivation and disk metadata reads run off the
+    /// main actor so a stale NFS mount can never block UI responsiveness.
+    func refreshFolder(_ folder: URL, on drive: CloudDrive) async throws {
+        guard let client = activeClient(for: drive.id) else {
+            throw RcloneError.unexpectedMountState("Eject and remount this drive in OpenMount to refresh folders.")
+        }
+        let mountPath = drive.mountPath
+        let driveName = drive.name
+        let isNFS = runtime(for: drive.id).backend == .nfs
+        guard let path = await Task.detached(priority: .userInitiated, operation: {
+            Self.relativeFolderPath(folder, mountPath: mountPath)
+        }).value else {
+            throw RcloneError.unexpectedMountState("Choose a folder inside \(driveName).")
+        }
+        if isNFS && !path.isEmpty {
+            let parent = path.split(separator: "/").dropLast().joined(separator: "/")
+            try await client.refreshDirectory(parent)
+        }
+        try await client.refreshDirectory(path)
+        await Task.detached(priority: .userInitiated) {
+            if !path.isEmpty {
+                _ = try? FileManager.default.contentsOfDirectory(atPath: folder.deletingLastPathComponent().path)
+            }
+            _ = try? FileManager.default.contentsOfDirectory(atPath: folder.path)
+        }.value
+        updateRuntime(drive.id) { $0.lastError = nil }
+    }
+
+    nonisolated static func relativeFolderPath(_ folder: URL, mountPath: String) -> String? {
+        let root = mountPathComponents(mountPath)
+        let target = mountPathComponents(folder.path)
+        guard target.starts(with: root) else { return nil }
+        return target.dropFirst(root.count).joined(separator: "/")
+    }
+
+    nonisolated private static func mountPathComponents(_ path: String) -> [String] {
+        var url = URL(fileURLWithPath: RcloneService.normalizeMountPath(path)).resolvingSymlinksInPath().standardizedFileURL
+        var tail: [String] = []
+        while url.pathComponents.count > 1 && !FileManager.default.fileExists(atPath: url.path) {
+            tail.append(url.lastPathComponent)
+            url.deleteLastPathComponent()
+        }
+        let base = URL(fileURLWithPath: RcloneService.normalizeMountPath(url.path)).resolvingSymlinksInPath().standardizedFileURL
+        return base.pathComponents + tail.reversed()
+    }
+
+    private func activeClient(for id: UUID) -> RcloneRCClient? {
+        guard phase(for: id) == .mounted,
+              let port = runtime(for: id).rcPort,
+              let creds = rcCredentials[id] else {
+            return nil
+        }
+        return rcClientFactory(port, creds)
+    }
+
     // MARK: - Launch reconciliation
 
     /// Adopts mounts that survived the app: entries in the mount table get
@@ -728,5 +792,15 @@ final class MountManager: ObservableObject {
     /// set phase directly).
     func reportRemovalFailure(_ drive: CloudDrive, _ error: Error) {
         setFailed(drive.id, error.localizedDescription)
+    }
+
+    /// Surfaces a folder-refresh failure as a mounted warning without
+    /// altering non-mounted phases (e.g. .unmounting or .unmounted) so a
+    /// late refresh never clobbers an unmount in progress.
+    func reportRefreshFailure(_ drive: CloudDrive, _ error: Error) {
+        let message = error.localizedDescription
+        Log.mount.warning("Folder refresh failed for \(drive.name, privacy: .public): \(message, privacy: .public)")
+        guard phase(for: drive.id) == .mounted else { return }
+        updateRuntime(drive.id) { $0.lastError = message }
     }
 }
