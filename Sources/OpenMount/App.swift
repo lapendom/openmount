@@ -5,7 +5,7 @@ import AppKit
 /// Composition root: builds the service graph once and wires the
 /// dependencies together (binary resolution, network events, wake handling).
 @MainActor
-final class AppModel {
+final class AppModel: ObservableObject {
     static let shared = AppModel()
 
     let store: ConfigStore
@@ -19,6 +19,10 @@ final class AppModel {
     private var cancellables: [AnyCancellable] = []
 
     var menuBarController: MenuBarController?
+
+    /// The drive being edited in the wizard (nil = create mode). Set by
+    /// a drive row's Edit action right before opening the window.
+    @Published var editingDrive: CloudDrive?
 
     private init() {
         store = ConfigStore()
@@ -83,7 +87,8 @@ struct OpenMountApp: App {
                 mounts: model.mounts,
                 rclone: model.rclone,
                 oauth: model.oauth,
-                dependencies: model.dependencies
+                dependencies: model.dependencies,
+                editingTarget: model.editingDrive
             )
         }
         .windowResizability(.contentSize)
@@ -152,7 +157,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             store: model.store,
             mounts: model.mounts,
             dependencies: model.dependencies,
-            oauth: model.oauth
+            oauth: model.oauth,
+            onEditDrive: { drive in model.editingDrive = drive }
         ))
         model.menuBarController = MenuBarController(mounts: model.mounts, popoverContent: host)
         Task { await model.startup() }

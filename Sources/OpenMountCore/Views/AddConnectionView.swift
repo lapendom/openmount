@@ -47,6 +47,11 @@ struct WizardState {
     var mountNow = true
     /// Base remote created during this wizard run (cleaned up on cancel).
     var createdRemoteName: String?
+    /// Edit mode: the id of the drive being edited (guards the seed so
+    /// onAppear re-fires are no-ops); nil in create mode.
+    var editSeedDriveID: UUID?
+    /// Edit mode: the existing remote name (reuse, never recreate).
+    var savedRemoteName: String?
 
     // MARK: Multi-account state
 
@@ -179,6 +184,10 @@ struct AddConnectionView: View {
     /// transport; production keeps the token-private ephemeral default).
     let resolverSession: URLSession
     @ObservedObject var dependencies: DependencyManager
+    /// Edit mode: the drive being edited (nil = create mode). Supplied
+    /// by the App's scene content (AppModel is App-side); seeded
+    /// onAppear so an already-open window can be re-targeted.
+    var editingTarget: CloudDrive?
     @Environment(\.dismiss) private var dismiss
 
     /// Test seam for the private-key file picker: NSOpenPanel.runModal
@@ -224,7 +233,8 @@ struct AddConnectionView: View {
         cancelled: Bool = false,
         finishing: String? = nil,
         pickKeyFile: (() -> URL?)? = nil,
-        pickMountDirectory: (() -> URL?)? = nil
+        pickMountDirectory: (() -> URL?)? = nil,
+        editingTarget: CloudDrive? = nil
     ) {
         self.store = store
         self.mounts = mounts
@@ -242,6 +252,7 @@ struct AddConnectionView: View {
         _finishing = State(initialValue: finishing)
         self.pickKeyFile = pickKeyFile ?? Self.runKeyFilePanel
         self.pickMountDirectory = pickMountDirectory ?? Self.runMountDirectoryPanel
+        self.editingTarget = editingTarget
     }
 
     var body: some View {
@@ -259,6 +270,9 @@ struct AddConnectionView: View {
             }
             Divider()
             footer
+        }
+        .onAppear {
+            seedForEditingIfRequested()
         }
         .frame(minWidth: 600, minHeight: 560)
         .alert("Something went wrong", isPresented: Binding(
@@ -619,6 +633,35 @@ struct AddConnectionView: View {
             state.credentials[field.key] = url.path
             invalidateInputs()
         }
+    }
+
+    /// Test accessor for the wizard's current state.
+    var stateForTesting: WizardState { state }
+
+    /// Edit mode: pre-fills the wizard from the AppModel's editing
+    /// target. Runs once per target (the drive id); a nil target or an
+    /// already-seeded id is a no-op.
+    func seedForEditingIfRequested() {
+        guard let drive = editingTarget,
+              state.editSeedDriveID != drive.id else { return }
+        state.editSeedDriveID = drive.id
+        state.provider = drive.provider
+        state.volumeName = drive.name
+        state.remotePath = drive.remotePath ?? ""
+        state.useCustomMountPath = !drive.mountPath.hasPrefix("/Volumes/")
+        state.customMountPath = drive.mountPath
+        state.readOnly = drive.readOnly
+        state.mountAtLogin = drive.mountAtLogin
+        state.backend = drive.backend
+        state.vfs = drive.vfs
+        state.cryptEnabled = drive.crypt != nil
+        if let crypt = drive.crypt {
+            state.cryptFilenameEncryption = crypt.filenameEncryption
+            state.cryptDirectoryNames = crypt.directoryNameEncryption
+            state.cryptUseSalt = crypt.usesFilenameSalt
+        }
+        state.savedRemoteName = drive.remoteName
+        state.step = .options
     }
 
     /// Fills the custom mount path from the native directory picker:
@@ -1095,13 +1138,19 @@ struct AddConnectionView: View {
             } else {
                 mountPath = "/Volumes/\(volumeName)"
             }
+            // Edit mode: the target drive's id is preserved (upsert
+            // replaces it); create mode excludes nothing.
+            let editingID = state.editSeedDriveID
             // Defensive re-check (the options step already blocks this;
             // external state could have changed since).
-            if let conflict = store.conflictingDrive(mountPath: mountPath, excluding: UUID()) {
+            if let conflict = store.conflictingDrive(mountPath: mountPath, excluding: editingID ?? UUID()) {
                 throw WizardError.validation("\(conflict.name) already mounts at \(mountPath). Choose a different folder or drive name.")
             }
 
             var drive = CloudDrive(name: volumeName, remoteName: remoteName, provider: state.provider, mountPath: mountPath)
+            if let editingID {
+                drive.id = editingID
+            }
             drive.backend = state.backend
             drive.readOnly = state.readOnly
             drive.mountAtLogin = state.mountAtLogin
@@ -1118,7 +1167,14 @@ struct AddConnectionView: View {
             store.upsert(drive)
 
             saved = true
-            if state.mountNow {
+            if let editingID, mounts.phase(for: editingID) == .mounted {
+                // Applied live: remount so the new settings take effect.
+                let savedDrive = drive
+                Task {
+                    await mounts.unmount(savedDrive)
+                    await mounts.mount(savedDrive)
+                }
+            } else if state.mountNow {
                 let savedDrive = drive
                 Task { await mounts.mount(savedDrive) }
             }

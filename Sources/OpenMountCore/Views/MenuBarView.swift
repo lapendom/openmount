@@ -11,17 +11,22 @@ struct MenuBarView: View {
     /// Passed through to DriveRow (Fix sign-in flow). Read-only here.
     let oauth: OAuthService
     @Environment(\.openWindow) private var openWindow
+    /// Edit request handler (the popover's owner wires it to AppModel;
+    /// tests inject a recorder).
+    var onEditDrive: ((CloudDrive) -> Void)?
 
     init(
         store: ConfigStore,
         mounts: MountManager,
         dependencies: DependencyManager,
-        oauth: OAuthService
+        oauth: OAuthService,
+        onEditDrive: ((CloudDrive) -> Void)? = nil
     ) {
         self.store = store
         self.mounts = mounts
         self.dependencies = dependencies
         self.oauth = oauth
+        self.onEditDrive = onEditDrive
     }
 
     var body: some View {
@@ -125,7 +130,8 @@ struct MenuBarView: View {
             runtime: mounts.runtime(for: drive.id),
             store: store,
             mounts: mounts,
-            oauth: oauth
+            oauth: oauth,
+            onEditDrive: onEditDrive
         )
         RowDivider(shown: drive.id != store.drives.last?.id)
     }
@@ -187,6 +193,10 @@ struct DriveRow: View {
     @ObservedObject var store: ConfigStore
     @ObservedObject var mounts: MountManager
     @ObservedObject var oauth: OAuthService
+    @Environment(\.openWindow) private var openWindow
+    /// Edit request handler (the popover's owner wires it to AppModel;
+    /// tests inject a recorder).
+    var onEditDrive: ((CloudDrive) -> Void)?
     @State private var showLog = false
     @State private var confirmRemoval = false
 
@@ -195,10 +205,12 @@ struct DriveRow: View {
         runtime: DriveRuntime,
         store: ConfigStore,
         mounts: MountManager,
-        oauth: OAuthService
+        oauth: OAuthService,
+        onEditDrive: ((CloudDrive) -> Void)? = nil
     ) {
         self.drive = drive
         self.runtime = runtime
+        self.onEditDrive = onEditDrive
         self.store = store
         self.mounts = mounts
         self.oauth = oauth
@@ -262,6 +274,11 @@ struct DriveRow: View {
             }
         }
         .contextMenu {
+            Button("Edit Drive...") {
+                onEditDrive?(drive)
+                openWindow(id: "add-connection")
+            }
+            .help("Change this drive's name, folder, engine, cache, or schedule without removing it")
             Button("Open in Finder") {
                 mounts.openInFinder(drive)
             }
