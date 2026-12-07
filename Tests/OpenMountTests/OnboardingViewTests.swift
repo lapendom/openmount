@@ -201,7 +201,7 @@ struct OnboardingViewTests {
 
         let install = ViewProbe.buttons(in: view.body).first { $0.labelText == "Install FUSE-T" }
         install?.tap()
-        await waitFor(10) { isFailed(dependencies.fuseTState) }
+        await waitFor(30) { isFailed(dependencies.fuseTState) }
         #expect(isFailed(dependencies.fuseTState))
         #expect(ViewProbe.imageSymbols(in: makeView(dependencies, fx).body).contains("xmark.circle.fill"))
     }

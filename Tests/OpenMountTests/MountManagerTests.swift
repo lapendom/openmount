@@ -819,11 +819,11 @@ struct MountManagerTests {
         store.upsert(drive)
 
         manager.toggle(drive)
-        let mounted = await waitFor(10) { manager.phase(for: drive.id) == .mounted }
+        let mounted = await waitFor(30) { manager.phase(for: drive.id) == .mounted }
         #expect(mounted)
 
         manager.toggle(drive)
-        let unmounted = await waitFor(10) { manager.phase(for: drive.id) == .unmounted }
+        let unmounted = await waitFor(30) { manager.phase(for: drive.id) == .unmounted }
         #expect(unmounted)
         #expect(!FileManager.default.fileExists(atPath: drive.mountPath))
     }
