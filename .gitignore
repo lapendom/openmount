@@ -7,3 +7,4 @@ OpenMount.app/
 dist/
 *.log
 .omo/
+*.profraw
