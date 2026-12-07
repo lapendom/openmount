@@ -144,9 +144,24 @@ struct MenuBarControllerTests {
         // is safe but inert without a window server surface.
         controller.statusButton?.performClick(nil)
         drainMainRunLoop()
-        // Drain so the activate+show path completes inside the coverage
-        // window. Headless, show() executes but isShown stays false (no
-        // window server surface - spike-verified); do not assert it.
+        // CI runners deliver no event through performClick on a status
+        // button, and the handler's branch depends on NSApp.currentEvent
+        // (a stale rightMouseUp routes to the menu path). Make the
+        // dispatch deterministic: post a leftMouseUp, drain, invoke the
+        // @objc handler directly (challenge-wave doctrine for private
+        // selectors), then toggle again to cover the close path.
+        if let left = NSEvent.mouseEvent(
+            with: .leftMouseUp, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: 0, context: nil,
+            eventNumber: 0, clickCount: 1, pressure: 0
+        ) {
+            NSApp.postEvent(left, atStart: false)
+        }
+        drainMainRunLoop()
+        controller.perform(NSSelectorFromString("statusItemClicked"))
+        drainMainRunLoop()
+        controller.perform(NSSelectorFromString("statusItemClicked"))
+        drainMainRunLoop()
         // The click survived headless and the controller stays live with
         // its status button still configured.
         #expect(controller.statusButton != nil)
