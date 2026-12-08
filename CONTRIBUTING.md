@@ -20,7 +20,7 @@ Contributors with merged PRs receive the App Store version for free.
 
 ### Report a bug
 
-[Open an issue](https://github.com/quadbyte/openmount/issues) with:
+[Open an issue](https://github.com/sulthonzh/openmount/issues) with:
 1. What you did
 2. What you expected
 3. What happened instead (copy the exact error)
@@ -28,7 +28,7 @@ Contributors with merged PRs receive the App Store version for free.
 
 ### Suggest a feature
 
-[Open a discussion](https://github.com/quadbyte/openmount/discussions)
+[Open a discussion](https://github.com/sulthonzh/openmount/discussions)
 describing the problem you're trying to solve. Features are prioritized
 by community demand (GitHub reactions and comments).
 
@@ -67,6 +67,6 @@ by community demand (GitHub reactions and comments).
 
 ## Questions?
 
-Open a [GitHub discussion](https://github.com/quadbyte/openmount/discussions)
+Open a [GitHub discussion](https://github.com/sulthonzh/openmount/discussions)
 or [book a session](https://cal.com/quadbyte/openmount) if you want
 to pair on a contribution.

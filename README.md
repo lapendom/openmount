@@ -7,8 +7,8 @@ services as native volumes on macOS. Built on rclone — the most
 battle-tested cloud engine that exists — with an operations layer
 that actually manages mounts like infrastructure.
 
-[![CI](https://github.com/quadbyte/openmount/actions/workflows/ci.yml/badge.svg)](https://github.com/quadbyte/openmount/actions)
-[![Test Coverage](https://img.shields.io/badge/coverage-100%25-brightgreen)](https://github.com/quadbyte/openmount)
+[![CI](https://github.com/sulthonzh/openmount/actions/workflows/ci.yml/badge.svg)](https://github.com/sulthonzh/openmount/actions)
+[![Test Coverage](https://img.shields.io/badge/coverage-100%25-brightgreen)](https://github.com/sulthonzh/openmount)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![GitHub Sponsors](https://img.shields.io/badge/Sponsor-%E2%9D%A4-db61a2.svg)](https://github.com/sponsors/sulthonzh)
 
@@ -18,7 +18,7 @@ that actually manages mounts like infrastructure.
 brew install --cask sulthonzh/tap/openmount
 ```
 
-Or [download from GitHub Releases](https://github.com/quadbyte/openmount/releases/latest).
+Or [download from GitHub Releases](https://github.com/sulthonzh/openmount/releases/latest).
 
 ## Why OpenMount
 
@@ -72,7 +72,7 @@ OpenMount supports three mount engines per drive:
    Requires installing a FUSE implementation.
 3. **FSKit (Pro)** — Apple's new native filesystem framework. Mounts
    as a real local disk with zero kernel extensions. Requires macOS 26+.
-   [Available in the App Store version.](#app-store-version)
+   [Available in the [App Store version](https://github.com/quadbyte/openmount) (maintained by QuadByte).
 
 ## Encryption
 
@@ -107,7 +107,7 @@ tool on macOS. If it saves you time:
   $5/month keeps the CI running and the releases shipping
 - **[Book a setup session](https://cal.com/quadbyte/openmount)** —
   hands-on help configuring your drives ($150/hour)
-- **[Report an issue](https://github.com/quadbyte/openmount/issues)** —
+- **[Report an issue](https://github.com/sulthonzh/openmount/issues)** —
   bug reports and feature requests are how the product improves
 
 ## Contributing
@@ -125,7 +125,7 @@ the App Store version for free. See [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Build from source
 
 ```bash
-git clone https://github.com/quadbyte/openmount
+git clone https://github.com/sulthonzh/openmount
 cd openmount
 ./scripts/test.sh        # 455 tests, 100% coverage gate
 ./scripts/build.sh release
