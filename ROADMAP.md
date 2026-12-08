@@ -40,7 +40,7 @@
 
 ## How to influence the roadmap
 
-[Open a discussion](https://github.com/sulthonzh/openmount/discussions)
+[Open a discussion](https://github.com/quadbyte/openmount/discussions)
 or react to existing ones. Features are prioritized by community
 demand. [Sponsors](https://github.com/sponsors/sulthonzh) get
 priority input on feature decisions.

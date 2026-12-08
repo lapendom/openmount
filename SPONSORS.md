@@ -24,7 +24,7 @@ tool on macOS. Your sponsorship keeps it that way.
 
 ## Other ways to support
 
-- **[Book a setup session](https://cal.com/sulthonzh/openmount)** —
+- **[Book a setup session](https://cal.com/quadbyte/openmount)** —
   hands-on help configuring your drives ($150/hour)
 - **[Buy the App Store version](#)** — $14.99 once, when it ships
   (includes offline sync, local-disk mounting, and encryption)
