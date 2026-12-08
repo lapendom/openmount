@@ -418,7 +418,9 @@ final class RcloneService: ObservableObject {
             args += ["--vfs-read-ahead", "\(ahead)M"]
         }
         args += ["--vfs-write-back", "\(vfs.writeBackSeconds)s"]
-        if vfs.ignoreAppleXattr {
+        if vfs.ignoreAppleXattr && backend == .fuse {
+            // FUSE-only flag: `rclone serve nfs` rejects it outright
+            // ("unknown flag") - the serve flow must never carry it.
             args.append("--noapplexattr")
         }
 

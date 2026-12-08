@@ -44,7 +44,6 @@ struct CommandBuilderTests {
             "--vfs-read-chunk-size-limit", "64M",
             "--buffer-size", "2M",
             "--vfs-write-back", "5s",
-            "--noapplexattr",
             "--cache-dir", "/cache",
             "--transfers", "4",
             "--checkers", "8",
@@ -73,6 +72,11 @@ struct CommandBuilderTests {
         // The soft-mount options ride on OpenMount's mount_nfs call now,
         // not on the rclone serve command.
         #expect(!args.contains("-o"))
+        // FUSE-only flags must NEVER ride on the serve command: the real
+        // `rclone serve nfs` exits instantly on "unknown flag", while the
+        // fake-binary harness accepts any argv (the fake-vs-reality gap
+        // that shipped 0.3.1 broken).
+        #expect(!args.contains("--noapplexattr"))
     }
 
     @Test func fuseMountUsesMountSubcommand() {
