@@ -65,6 +65,12 @@ enum RcloneError: LocalizedError {
 }
 
 /// Minimal JSON POST client for a running rclone's remote-control API.
+struct MountSpawn {
+        let process: LiveProcess
+        let logTail: LogFileTail
+        let logFile: URL
+    }
+
 struct RcloneRCClient {
     let port: Int
     let credentials: RCCredentials
@@ -465,11 +471,7 @@ final class RcloneService: ObservableObject {
 
     /// A started mount: the process (null stdio, log-file based) plus the
     /// tail reader streaming its log lines.
-    struct MountSpawn {
-        let process: LiveProcess
-        let logTail: LogFileTail
-        let logFile: URL
-    }
+    
 
     /// Spawns the foreground rclone mount process and starts tailing its
     /// log file. Log lines (including the RC port notice) stream into
