@@ -70,9 +70,9 @@ OpenMount supports three mount engines per drive:
    Drives appear as `OpenMount:/` (branded server name, not `localhost`).
 2. **FUSE (opt-in)** — mounts as a local disk via FUSE-T or macFUSE.
    Requires installing a FUSE implementation.
-3. **FSKit (Pro)** — Apple's new native filesystem framework. Mounts
+3. **FSKit** — Apple's new native filesystem framework. Mounts
    as a real local disk with zero kernel extensions. Requires macOS 26+.
-   [Available in the [App Store version](https://github.com/quadbyte/openmount) (maintained by QuadByte).
+   
 
 ## Encryption
 
@@ -81,22 +81,11 @@ files are encrypted before they leave your Mac. Your cloud provider
 stores ciphertext, not your data. Configure it manually via the
 drive wizard (see [rclone crypt docs](https://rclone.org/crypt/)).
 
-## App Store version
+## QuadByte (the company behind OpenMount)
 
-OpenMount is free and unlimited from GitHub and Homebrew. An App
-Store version ($14.99, one-time) is planned that includes:
-
-- **Offline sync** — files available without internet, edits sync
-  when reconnected
-- **Local-disk mounting via FSKit** — drives appear as real local
-  disks, not network volumes (required for some professional apps)
-- **One-click encryption setup** — rclone crypt without the terminal
-- **Notarized builds** — zero Gatekeeper friction on any download
-- **Auto-updates** via the App Store
-
-These features exist because Apple's Developer Program ($99/year)
-is required for the FSKit entitlement and notarization. The source
-code for everything else is right here.
+OpenMount is maintained by [QuadByte](https://github.com/quadbyte).
+A paid version with additional professional features is available at
+[quadbyte/openmount](https://github.com/quadbyte/openmount).
 
 ## Support OpenMount
 

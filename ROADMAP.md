@@ -18,7 +18,7 @@
 - 🔄 FSKit engine (code complete, gated on Apple Developer Program
   enrollment — the entitlement is kernel-enforced)
 
-## Planned (App Store / Pro version)
+## Planned
 
 - 🔜 Offline sync — files available without internet, edits sync
   on reconnect (Mountain Duck charges $49 for this alone)
