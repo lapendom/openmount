@@ -735,4 +735,98 @@ struct MountManagerSlowTests {
         await ejectTask.value
         #expect(manager.runtime(for: drive.id).uploadsPending == nil)
     }
+
+    // MARK: - Pending upload counts while mounted (issue #10 item 2a)
+
+    @MainActor
+    @Test func statsPollerSurfacesPendingUploadsOnMountedRows() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let stubPrefix = "http://127.0.0.1:47871"
+        URLProtocolStub.setResponse(
+            (200, #"{"diskCache":{"bytesUsed":421,"uploadsInProgress":1,"uploadsQueued":2},"inUse":1}"#),
+            for: stubPrefix + "/vfs/stats"
+        )
+        defer { URLProtocolStub.removeResponse(for: stubPrefix + "/vfs/stats") }
+
+        let drive = makeDrive(fx)
+        let (manager, rclone, store) = makeHarness(
+            fx,
+            rcPort: 47871,
+            mountPath: drive.mountPath,
+            rcClientFactory: { port, creds in
+                RcloneRCClient(port: port, credentials: creds, session: StubbedSession.make())
+            }
+        )
+        await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
+        store.upsert(drive)
+
+        await manager.mount(drive)
+        #expect(manager.phase(for: drive.id) == .mounted)
+
+        // The first tick is immediate: the pending count is visible on
+        // the mounted row right away (queued + in-flight summed).
+        // 30 s: 2-core CI runners can starve the poller's first tick
+        // past 10 s (the fd86110/bab8384 CI-starvation class).
+        let surfaced = await waitFor(30) { manager.runtime(for: drive.id).uploadsPending == 3 }
+        #expect(surfaced)
+        // Diagnostics for the surfaced failure: which observation landed?
+        let rt = manager.runtime(for: drive.id)
+        #expect(rt.rcPort == 47871)
+        #expect(rt.cacheBytes == 421)
+        #expect(rt.uploadsPending == 3)
+
+        await manager.unmount(drive, force: true)
+        #expect(manager.phase(for: drive.id) == .unmounted)
+        #expect(manager.runtime(for: drive.id).uploadsPending == nil)
+    }
+
+    @MainActor
+    @Test func unmountClearsTheMountedPhaseUploadCountBeforeTearingDown() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let stubPrefix = "http://127.0.0.1:47872"
+        URLProtocolStub.setResponse(
+            (200, #"{"diskCache":{"bytesUsed":99,"uploadsInProgress":5},"inUse":1}"#),
+            for: stubPrefix + "/vfs/stats"
+        )
+        let drive = makeDrive(fx, name: "Stale Count")
+        // Sticky fake rclone: it ignores the unmount flag, so the exit
+        // ladder holds the .unmounting window open (10 s) deterministically.
+        let (manager, rclone, store) = makeHarness(
+            fx,
+            mountMode: "sticky",
+            rcPort: 47872,
+            mountPath: drive.mountPath,
+            rcClientFactory: { port, creds in
+                RcloneRCClient(port: port, credentials: creds, session: StubbedSession.make())
+            }
+        )
+        await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
+        store.upsert(drive)
+
+        await manager.mount(drive)
+        #expect(manager.phase(for: drive.id) == .mounted)
+        let surfaced = await waitFor(30) { manager.runtime(for: drive.id).uploadsPending == 5 }
+        #expect(surfaced)
+        // Diagnostics: which observation landed?
+        let rt = manager.runtime(for: drive.id)
+        #expect(rt.rcPort == 47872)
+        #expect(rt.cacheBytes == 99)
+        #expect(rt.uploadsPending == 5)
+
+        // The stats stub dies: the drain's entry probe must fail open,
+        // and the stale mounted-phase count must not read as a drain in
+        // progress (no "Waiting for N uploads..." lie, no stop item).
+        URLProtocolStub.removeResponse(for: stubPrefix + "/vfs/stats")
+        let unmountTask = Task { await manager.unmount(drive) }
+        let cleared = await waitFor(10) {
+            manager.phase(for: drive.id) == .unmounting
+                && manager.runtime(for: drive.id).uploadsPending == nil
+        }
+        #expect(cleared)
+        await unmountTask.value
+        #expect(manager.phase(for: drive.id) == .unmounted)
+        #expect(manager.runtime(for: drive.id).uploadsPending == nil)
+    }
 }

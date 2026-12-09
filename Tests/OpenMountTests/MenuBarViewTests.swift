@@ -485,6 +485,22 @@ struct MenuBarViewTests {
         )
     }
 
+    @Test func stopWaitingStaysHiddenWhileMountedEvenWithUploadsPending() {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let world = makeWorld(fx)
+        let drive = makeDrive(fx)
+        let row = makeRow(
+            fx, world: world, drive: drive,
+            runtime: DriveRuntime(phase: .mounted, backend: .nfs, uploadsPending: 3)
+        )
+        // A mounted row with in-flight uploads shows the count in the
+        // status line; the stop item belongs to the unmount drain only.
+        #expect(
+            !ViewProbe.buttons(in: row.body).contains { $0.labelText == "Stop waiting for uploads" }
+        )
+    }
+
     @Test func stopWaitingButtonFlagsTheDrainAsSkipped() {
         let fx = Fixtures()
         defer { fx.cleanup() }

@@ -269,7 +269,11 @@ final class MountManager: ObservableObject {
         let id = drive.id
         guard phase(for: id) == .mounted else { return }
 
-        updateRuntime(id) { $0.phase = .unmounting }
+        // Clear the poller's last upload observation: without this a
+        // stale mounted-phase count would render "Waiting for N
+        // uploads..." and offer the stop item during a drainless
+        // unmount. The drain re-publishes its own observations.
+        updateRuntime(id) { $0.phase = .unmounting; $0.uploadsPending = nil }
         expectedExit.insert(id)
         defer { expectedExit.remove(id) }
 
@@ -326,6 +330,7 @@ final class MountManager: ObservableObject {
                 $0.rcPort = nil
                 $0.isExternal = false
                 $0.cacheBytes = nil
+                $0.uploadsPending = nil
                 $0.lastError = nil
             }
             removeMountPointIfCustom(drive)
@@ -845,7 +850,10 @@ final class MountManager: ObservableObject {
                 }
                 guard let self, self.phase(for: id) == .mounted else { return }
                 if let stats = await client.stats() {
-                    self.updateRuntime(id) { $0.cacheBytes = stats.diskCache?.bytesUsed }
+                    self.updateRuntime(id) {
+                        $0.cacheBytes = stats.diskCache?.bytesUsed
+                        $0.uploadsPending = stats.pendingUploads
+                    }
                 }
             }
         }

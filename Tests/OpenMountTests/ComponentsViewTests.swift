@@ -122,6 +122,15 @@ struct ComponentsViewTests {
         #expect(!allTexts(in: DriveStatusText(runtime: runtime).body).contains("volume is busy"))
     }
 
+    @Test func driveStatusTextShowsUploadingCountWhileMounted() {
+        let uploading = DriveRuntime(phase: .mounted, backend: .nfs, uploadsPending: 3)
+        #expect(allTexts(in: DriveStatusText(runtime: uploading).body).contains("· uploading 3"))
+        let idle = DriveRuntime(phase: .mounted, backend: .nfs, uploadsPending: 0)
+        #expect(!allTexts(in: DriveStatusText(runtime: idle).body).contains { $0.contains("uploading") })
+        let unknown = DriveRuntime(phase: .mounted, backend: .nfs)
+        #expect(!allTexts(in: DriveStatusText(runtime: unknown).body).contains { $0.contains("uploading") })
+    }
+
     @Test func driveStatusTextShowsPendingUploadsWhileUnmountWaits() {
         let draining = DriveRuntime(phase: .unmounting, uploadsPending: 3)
         #expect(allTexts(in: DriveStatusText(runtime: draining).body).contains("Waiting for 3 uploads ..."))

@@ -311,7 +311,7 @@ struct DriveRow: View {
                     Task { await mounts.unmount(drive, force: true) }
                 }
             }
-            if runtime.uploadsPending != nil {
+            if runtime.phase == .unmounting, runtime.uploadsPending != nil {
                 Button("Stop waiting for uploads") {
                     mounts.skipUploadDrain(for: drive.id)
                 }

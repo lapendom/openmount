@@ -49,6 +49,9 @@ struct DriveStatusText: View {
                     if runtime.isExternal {
                         Text("· external")
                     }
+                    if let pending = runtime.uploadsPending, pending > 0 {
+                        Text("· uploading \(pending)")
+                    }
                 }
                 .font(.caption)
                 .foregroundColor(.green)
