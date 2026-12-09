@@ -232,7 +232,7 @@ struct DriveRow: View {
     var body: some View {
         HStack(spacing: 10) {
             ProviderIcon(provider: drive.provider)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 6) {
                     Text(drive.name)
                         .font(.body.weight(.medium))
@@ -249,22 +249,28 @@ struct DriveRow: View {
                             .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Color.secondary.opacity(0.4)))
                     }
                 }
-                if let accountLabel = drive.accountLabel {
-                    // Which account this drive mounts (multi-account
-                    // setups): email or user-typed label, never a secret.
-                    Text(accountLabel)
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                if let remotePath = drive.sanitizedRemotePath {
-                    // The subfolder this drive exposes, when not the root.
-                    Text(remotePath)
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                if drive.accountLabel != nil || drive.sanitizedRemotePath != nil {
+                    // Account + subfolder on one metadata line: which
+                    // account mounts this drive and which folder it
+                    // exposes. Both optional; merged for density (the
+                    // row's vertical height was the #2 complaint in
+                    // issue #10's latest round).
+                    HStack(spacing: 4) {
+                        if let accountLabel = drive.accountLabel {
+                            Text(accountLabel)
+                                .foregroundColor(.secondary)
+                        }
+                        if drive.accountLabel != nil, drive.sanitizedRemotePath != nil {
+                            Text("·").foregroundColor(.secondary)
+                        }
+                        if let remotePath = drive.sanitizedRemotePath {
+                            Text(remotePath)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .font(.caption2)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
                 }
                 DriveStatusText(runtime: runtime)
                 if let cacheBytes = runtime.cacheBytes,
@@ -279,7 +285,7 @@ struct DriveRow: View {
             control
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 7)
+        .padding(.vertical, 5)
         .contentShape(Rectangle())
         .onTapGesture {
             if runtime.phase == .mounted {
