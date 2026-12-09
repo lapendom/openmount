@@ -105,6 +105,21 @@ OpenMount is community-driven. Feature requests and code
 contributions are welcome. Contributors with merged PRs receive
 the App Store version for free. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Built to be forked
+
+OpenMount is structured for companies that want to rebrand it and
+ship their own commercial product (the MIT license allows exactly
+that). The entire identity - app name, bundle id, mount server name,
+storage paths, download endpoints, and every performance default -
+lives in one file, `Sources/OpenMountCore/Services/Brand.swift`, and
+the build stamps the app bundle from it automatically. Service
+surfaces are compile-enforced contracts, so a fork can swap
+implementations without rewriting views.
+
+See [REBRANDING.md](REBRANDING.md) for the complete fork guide:
+what follows one file, what needs a checklist, and the license
+obligations.
+
 ## Requirements
 
 - macOS 13+ (Ventura or later)
