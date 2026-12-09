@@ -499,7 +499,7 @@ struct RcloneServiceMoreTests {
 
         try await service.configUpdate(name: "work", parameters: ["token": "tok2", "aaa": "1"])
         #expect(fx.rcloneCalls().last
-            == "--config \(service.configURL.path) config update work --non-interactive aaa \${env:OM_CONFIG_AAA} token \${env:OM_CONFIG_TOKEN}")
+            == "--config \(service.configURL.path) config update work --non-interactive aaa ${env:OM_CONFIG_AAA} token ${env:OM_CONFIG_TOKEN}")
     }
 
     @MainActor
