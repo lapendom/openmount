@@ -177,7 +177,7 @@ Commit: `test: coverage instrumentation with ratcheting gate`
 
 - [x] **Step 2.1: Write failing tests**
 
-`Tests/OpenMountTests/ViewProbeTests.swift` — a fixture view exercising Text (literal + interpolated), Button (label + action), Toggle, Image, ForEach rows, conditional content, re-render after model mutation:
+`Tests/OpenMountTests/ViewProbeTests.swift` - a fixture view exercising Text (literal + interpolated), Button (label + action), Toggle, Image, ForEach rows, conditional content, re-render after model mutation:
 
 ```swift
 import Testing
@@ -268,7 +268,7 @@ Expected: compile error (`cannot find 'ViewProbe' in scope`).
 
 - [x] **Step 2.3: Implement ViewProbe**
 
-`Tests/OpenMountTests/support/ViewProbe.swift` — complete implementation (spike-verified mechanics):
+`Tests/OpenMountTests/support/ViewProbe.swift` - complete implementation (spike-verified mechanics):
 
 ```swift
 import SwiftUI
@@ -717,7 +717,7 @@ Plus `Tests/OpenMountTests/URLProtocolStubTests.swift` smoke test: stub a URL, f
 
 - [x] **Step 4.4: Verify + commit**
 
-Run: `./scripts/test.sh` — all pass.
+Run: `./scripts/test.sh` - all pass.
 Commit: `refactor: URLSession injection for RC client and dependency downloads; URLProtocol stub`
 
 ---
@@ -806,7 +806,7 @@ struct Fixtures {
 
 - [x] **Step 5.3: Verify + commit**
 
-Run: `./scripts/test.sh` — all pass.
+Run: `./scripts/test.sh` - all pass.
 Commit: `test: hermetic fixtures (temp trees, fake binaries) for service tests`
 
 ---

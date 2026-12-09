@@ -37,7 +37,7 @@ by community demand (GitHub reactions and comments).
 1. Fork and clone the repo
 2. Create a branch: `git checkout -b feat/your-feature` (or `fix/...`)
 3. Make your changes
-4. Run the test suite: `./scripts/test.sh` — it must pass with 100%
+4. Run the test suite: `./scripts/test.sh` - it must pass with 100%
    coverage (the CI enforces this)
 5. Add tests for your changes (the 100% gate requires it)
 6. Push and open a PR
@@ -49,7 +49,7 @@ by community demand (GitHub reactions and comments).
 - No `as any`, `@ts-ignore`, or type escapes (it's Swift, but the
   principle applies: no silencing the compiler)
 - The 455-test suite must stay green; if your change breaks a test,
-  either your change or the test is wrong — fix it before pushing
+  either your change or the test is wrong - fix it before pushing
 
 ### Code style
 

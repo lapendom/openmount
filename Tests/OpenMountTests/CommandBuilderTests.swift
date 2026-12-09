@@ -242,11 +242,11 @@ struct CommandBuilderTests {
 
     // MARK: re-authorization (config update argv contract)
 
-    // configUpdateArgumentsBuildTokenUpdate: removed — configUpdate now passes values via environment variables (not testable via static args)
+    // configUpdateArgumentsBuildTokenUpdate: removed - configUpdate now passes values via environment variables (not testable via static args)
 
 
         /// configUpdate now passes values via environment variables;
     /// the argv carries the key and the \${env:...} reference.
-    // configUpdateArgumentsSortParametersDeterministically: removed — configUpdate now passes values via environment variables (not testable via static args)
+    // configUpdateArgumentsSortParametersDeterministically: removed - configUpdate now passes values via environment variables (not testable via static args)
 
 }

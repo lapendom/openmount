@@ -5,12 +5,12 @@ tool on macOS. Your sponsorship keeps it that way.
 
 ## Why sponsor
 
-- **455 tests** run on every commit — CI minutes aren't free
+- **455 tests** run on every commit - CI minutes aren't free
 - **Releases ship** through Homebrew, GitHub, and (soon) the App
-  Store — the pipeline is maintained by one person
-- **Issues get answered** — sponsors get priority, everyone gets
+  Store - the pipeline is maintained by one person
+- **Issues get answered** - sponsors get priority, everyone gets
   a response
-- **The 100% coverage gate** catches regressions before they ship —
+- **The 100% coverage gate** catches regressions before they ship -
   this discipline takes time and money
 
 ## Sponsor tiers
@@ -24,11 +24,11 @@ tool on macOS. Your sponsorship keeps it that way.
 
 ## Other ways to support
 
-- **[Book a setup session](https://cal.com/quadbyte/openmount)** —
+- **[Book a setup session](https://cal.com/quadbyte/openmount)** -
   hands-on help configuring your drives ($150/hour)
-- **[Buy the App Store version](#)** — $14.99 once, when it ships
+- **[Buy the App Store version](#)** - $14.99 once, when it ships
   (includes offline sync, local-disk mounting, and encryption)
-- **[Contribute code](CONTRIBUTING.md)** — PRs are the best
+- **[Contribute code](CONTRIBUTING.md)** - PRs are the best
   sponsorship (contributors get the App Store version for free)
 
 ---

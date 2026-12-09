@@ -471,7 +471,7 @@ final class RcloneService: ObservableObject {
         // KNOWN LIMITATION: two drives on the same remote + subfolder have
         // identical signatures and can cross-match during reconciliation.
         // The per-drive cache-dir disambiguates but requires updating all
-        // pgrep fakes in the test harness — deferred to a focused change.
+        // pgrep fakes in the test harness - deferred to a focused change.
         "\(drive.mountedRemote) \(drive.mountPath) --volname"
     }
 
