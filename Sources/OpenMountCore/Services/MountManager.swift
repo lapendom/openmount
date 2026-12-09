@@ -103,7 +103,6 @@ final class MountManager: ObservableObject {
         self.rclone = rclone
         self.dependencies = dependencies
         self.rcClientFactory = rcClientFactory
-        observeFinderSyncRefresh()
         let logs = store.directory.appendingPathComponent("logs", isDirectory: true)
         try? FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
         try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: logs.path)
