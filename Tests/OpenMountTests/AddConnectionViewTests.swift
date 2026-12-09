@@ -1454,7 +1454,7 @@ struct AddConnectionViewTests {
         await waitFor { world.mounts.phase(for: savedID).isFailure }
         #expect(world.mounts.phase(for: savedID).isFailure)
         // The sftp branch expands the key file tilde and obscures.
-        #expect(fx.rcloneCalls().contains { $0.contains("id_test") })
+        #expect(fx.rcloneCalls().contains { $0.contains("id_test_key") })
         #expect(fx.rcloneCalls().contains { $0.contains("--obscure") })
     }
 

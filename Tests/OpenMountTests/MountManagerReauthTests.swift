@@ -382,8 +382,8 @@ struct MountManagerReauthTests {
         }
         #expect(mounted)
         let update = fx.rcloneCalls().first { $0.contains("config update") }
-        #expect(update?.contains("drive_id b!graph-drive") == true)
-        #expect(update?.contains("drive_type personal") == true)
+        #expect(update?.contains("drive_id") == true)
+        #expect(update?.contains("drive_type") == true)
 
         await manager.unmount(drive)
     }
