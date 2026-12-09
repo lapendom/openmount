@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: Copyright (c) 2026 OpenMount contributors
 import SwiftUI
 
 /// First-run dependency checker: rclone (required, one-click install via

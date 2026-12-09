@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: Copyright (c) 2026 OpenMount contributors
 import Foundation/// rclone --vfs-cache-mode preset exposed in the UI.
 enum VFSMode: String, Codable, CaseIterable, Identifiable {
     case minimal

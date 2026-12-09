@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: Copyright (c) 2026 OpenMount contributors
 import Foundation
 
 /// Persists the per-mount RC credentials (drive id -> user/pass) so a

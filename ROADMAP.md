@@ -10,7 +10,7 @@
 - ✅ Thumbnail-cheap browsing (1 MB initial chunks)
 - ✅ Multi-account per provider
 - ✅ Edit Drive wizard
-- ✅ 455 tests, 100% line coverage, CI-enforced
+- ✅ 100% line coverage gate, CI-enforced
 - ✅ Homebrew distribution (brew install --cask sulthonzh/tap/openmount)
 
 ## Fork capabilities (in-repo, shippable only by signing forks)
@@ -30,7 +30,7 @@
 
 ## How to influence the roadmap
 
-[Open a discussion](https://github.com/sulthonzh/openmount/discussions)
+[Open an issue](https://github.com/sulthonzh/openmount/issues)
 or react to existing ones. Features are prioritized by community
 demand. [Sponsors](https://github.com/sponsors/sulthonzh) get
 priority input on feature decisions.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: Copyright (c) 2026 OpenMount contributors
 import Foundation
 
 /// URLProtocol-based HTTP stub: serves canned responses matched by URL

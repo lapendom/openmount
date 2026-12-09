@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: Copyright (c) 2026 OpenMount contributors
 import Foundation
 
 /// App-level (non-drive) settings persisted next to the drive list.

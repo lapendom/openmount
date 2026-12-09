@@ -36,7 +36,7 @@ Or [download from GitHub Releases](https://github.com/sulthonzh/openmount/releas
   longer waits instead of "server connections interrupted" errors
 - **Thumbnail-cheap browsing** - Finder previews cost ~1 MB each
   instead of tens of MB
-- **455 tests, 100% line coverage**, CI-enforced
+- A 100% line-coverage test gate, CI-enforced on every PR
 - **Open source, MIT licensed** - audit everything
 
 ## How OpenMount compares
@@ -50,7 +50,7 @@ Or [download from GitHub Releases](https://github.com/sulthonzh/openmount/releas
 | Safe unmount w/ upload drain | **✓ visible + bounded** | - | - | - |
 | Mounts survive app restart | **✓ with full control** | ✗ | ✗ | ✗ |
 | Open source | **✓ MIT** | ✗ | ✗ | ✗ |
-| Test coverage | **455 tests, 100%** | ? | ? | ? |
+| Test coverage | **100% line coverage, CI-gated** | ? | ? | ? |
 | Offline sync | - | ✓ | ✓ | ✓ |
 | Local-disk engine | - | ✗ | ✗ | ✗ |
 | macOS | ✓ | ✓ | ✓ | ✓ |
@@ -110,7 +110,7 @@ Building your own product from this code? See
 ```bash
 git clone https://github.com/sulthonzh/openmount
 cd openmount
-./scripts/test.sh        # 455 tests, 100% coverage gate
+./scripts/test.sh        # full suite, 100% coverage gate
 ./scripts/build.sh release
 make install             # installs to ~/Applications
 ```

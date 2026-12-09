@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: Copyright (c) 2026 OpenMount contributors
 import Foundation
 
 /// The VFS cache configuration for a drive: how rclone's virtual

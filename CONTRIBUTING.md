@@ -15,9 +15,9 @@ welcome; there is only one version, and it is the complete product.
 
 ### Suggest a feature
 
-[Open a discussion](https://github.com/sulthonzh/openmount/discussions)
+[Open an issue](https://github.com/sulthonzh/openmount/issues)
 describing the problem you're trying to solve. Features are prioritized
-by community demand (GitHub reactions and comments).
+by community demand (issue reactions and comments).
 
 ### Submit a pull request
 
@@ -35,7 +35,7 @@ by community demand (GitHub reactions and comments).
 - Tests are colocated: `YourFile.swift` + `YourFileTests.swift`
 - No `as any`, `@ts-ignore`, or type escapes (it's Swift, but the
   principle applies: no silencing the compiler)
-- The 455-test suite must stay green; if your change breaks a test,
+- The test suite must stay green; if your change breaks a test,
   either your change or the test is wrong - fix it before pushing
 
 ### Code style
@@ -52,4 +52,4 @@ by community demand (GitHub reactions and comments).
 
 ## Questions?
 
-Open a [GitHub discussion](https://github.com/sulthonzh/openmount/discussions).
+Open an [issue](https://github.com/sulthonzh/openmount/issues).

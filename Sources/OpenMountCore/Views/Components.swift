@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: Copyright (c) 2026 OpenMount contributors
 import SwiftUI
 
 /// Shared visual components for the popover, wizard, and settings windows.

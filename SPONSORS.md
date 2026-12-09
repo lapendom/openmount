@@ -5,7 +5,7 @@ tool on macOS. Your sponsorship keeps it that way.
 
 ## Why sponsor
 
-- **455 tests** run on every commit - CI minutes aren't free
+- **A 100% coverage gate** runs on every commit - CI minutes aren't free
 - **Releases ship** through Homebrew and GitHub - the pipeline
   is maintained by one person
 - **Issues get answered** - sponsors get priority, everyone gets
@@ -18,7 +18,7 @@ tool on macOS. Your sponsorship keeps it that way.
 | Tier | Amount | What you get |
 |---|---|---|
 | ☕ Supporter | $2/month | Your name in the changelog |
-| 💪 Believer | $5/month | Vote on feature priorities (GitHub discussions) |
+| 💪 Believer | $5/month | Vote on feature priorities (issue reactions) |
 | 🚀 Sponsor | $20/month | Your name in the README footer + priority issue triage |
 | 🏢 Company | $100/month | Logo in the README + priority support + feature input |
 
