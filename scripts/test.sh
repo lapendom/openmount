@@ -22,9 +22,6 @@ CORE_SOURCES=(
     Sources/OpenMountCore/Persistence/ConfigStore.swift
     Sources/OpenMountCore/Services/Shell.swift
     Sources/OpenMountCore/Services/SystemBinaries.swift
-    Sources/OpenMountCore/Services/MountEngine.swift
-    Sources/OpenMountCore/Services/NFSEngine.swift
-    Sources/OpenMountCore/Services/FUSEEngine.swift
     Sources/OpenMountCore/Services/RCCredentialStore.swift
     Sources/OpenMountCore/Services/RcloneService.swift
     Sources/OpenMountCore/Services/DependencyManager.swift
@@ -41,7 +38,6 @@ CORE_SOURCES=(
 )
 
 TEST_SOURCES=(
-    Tests/OpenMountTests/MountEngineTests.swift
     Tests/OpenMountTests/CommandBuilderTests.swift
     Tests/OpenMountTests/ParsingTests.swift
     Tests/OpenMountTests/ConfigStoreTests.swift

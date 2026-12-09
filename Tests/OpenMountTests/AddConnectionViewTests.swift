@@ -763,6 +763,36 @@ struct AddConnectionViewTests {
         #expect(state.step == .options)
     }
 
+    /// Regression: editing a drive with a custom mount path must NOT
+    /// flag the drive as colliding with itself (the collision check
+    /// was excluding a random UUID instead of the edit target).
+    @MainActor
+    @Test func editModeWithCustomPathDoesNotSelfCollide() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let world = makeWorld(fx)
+        await wireRclone(world, fx)
+
+        // Create a drive with a custom path.
+        let drive = CloudDrive(
+            name: "Custom Path Drive", remoteName: "gdrive", provider: .googleDrive,
+            mountPath: fx.root.appendingPathComponent("custom-location").path)
+        world.store.upsert(drive)
+        #expect(world.mounts.phase(for: drive.id) == .unmounted)
+
+        // Edit it: seed the wizard state with the drive's values.
+        var seeded = WizardState()
+        AddConnectionView.seedForEditing(&seeded, from: drive)
+        #expect(seeded.editSeedDriveID == drive.id)
+        #expect(seeded.useCustomMountPath == true)
+        #expect(seeded.customMountPath == drive.mountPath)
+
+        // The collision check must NOT flag the drive's own path.
+        let conflict = world.store.conflictingDrive(
+            mountPath: drive.mountPath, excluding: seeded.editSeedDriveID ?? UUID())
+        #expect(conflict == nil)
+    }
+
     @Test func saveWithAnEditSeedPreservesTheDriveIdAndRemountsLive() async {
         let fx = Fixtures()
         defer { fx.cleanup() }

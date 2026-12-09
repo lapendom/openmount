@@ -380,7 +380,9 @@ struct AddConnectionView: View {
     /// before anything is saved.
     private var mountPathCollisionMessage: String? {
         let path = effectiveMountPath
-        guard let conflict = store.conflictingDrive(mountPath: path, excluding: UUID()) else { return nil }
+        // Exclude the drive being edited so it doesn't collide with itself.
+        guard let conflict = store.conflictingDrive(
+            mountPath: path, excluding: state.editSeedDriveID ?? UUID()) else { return nil }
         return "\(conflict.name) already mounts at \(path). Choose a different folder or drive name."
     }
 
