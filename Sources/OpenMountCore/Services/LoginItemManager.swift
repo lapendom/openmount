@@ -41,9 +41,9 @@ final class LoginItemManager: ObservableObject {
     static func describe(_ status: SMAppService.Status) -> String {
         switch status {
         case .enabled:
-            return "Active - OpenMount starts at login"
+            return "Active - \(Brand.appName) starts at login"
         case .requiresApproval:
-            return "Needs approval - open System Settings > Login Items to allow OpenMount"
+            return "Needs approval - open System Settings > Login Items to allow \(Brand.appName)"
         case .notRegistered:
             return "Off"
         case .notFound:

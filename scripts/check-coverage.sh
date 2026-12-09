@@ -80,12 +80,17 @@ fi
 # Completeness: every OpenMountCore source file must appear in the lcov.
 # Catches the hand-maintained source-list drift class (a new file missed
 # from scripts/test.sh would otherwise silently escape the gate).
+# Declaration-only files (protocols, types, constants) emit no lcov
+# regions at all, so "absent from lcov" is legitimate for them - but
+# only if they are actually compiled (listed in scripts/test.sh).
 missing=0
 while IFS= read -r src; do
     rel="${src#Sources/OpenMountCore/}"
     if ! grep -qF "OpenMountCore/$rel" "$LCOV"; then
-        echo "MISSING FROM COVERAGE: $rel (check scripts/test.sh CORE_SOURCES)" >&2
-        missing=$((missing+1))
+        if ! grep -qF "$src" scripts/test.sh; then
+            echo "MISSING FROM COVERAGE: $rel (not in scripts/test.sh CORE_SOURCES)" >&2
+            missing=$((missing+1))
+        fi
     fi
 done < <(find Sources/OpenMountCore -name "*.swift" | sort)
 if [ "$missing" -gt 0 ]; then

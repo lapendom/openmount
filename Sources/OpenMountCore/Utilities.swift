@@ -5,7 +5,7 @@ import os
 /// App-wide os.log handles. Tokens, passwords, and RC credentials are never
 /// logged through these (or anywhere else).
 enum Log {
-    static let subsystem = "org.openmount.app"
+    static let subsystem = Brand.logSubsystem
     static let app = Logger(subsystem: subsystem, category: "app")
     static let mount = Logger(subsystem: subsystem, category: "mount")
     static let shell = Logger(subsystem: subsystem, category: "shell")

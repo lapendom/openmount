@@ -24,6 +24,8 @@ CORE_SOURCES=(
     Sources/OpenMountCore/Services/RcloneService.swift
     Sources/OpenMountCore/Services/DependencyManager.swift
     Sources/OpenMountCore/Services/OAuthService.swift
+    Sources/OpenMountCore/Services/ServiceProtocols.swift
+    Sources/OpenMountCore/Services/Brand.swift
     Sources/OpenMountCore/Services/MountManager.swift
     Sources/OpenMountCore/Services/NetworkMonitor.swift
     Sources/OpenMountCore/Services/LoginItemManager.swift

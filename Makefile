@@ -5,7 +5,13 @@
 # directly with swiftc for toolchains whose SwiftPM manifest compiler is
 # broken - it produces the same binary and is what these targets use.
 
-APP_NAME := OpenMount
+# Single source of truth: the app name is Brand.swift's appName (read
+# at build time by scripts/brand.py). The bundle name, the executable
+# name, and the stamped Info.plist identity all follow it.
+APP_NAME := $(shell python3 scripts/brand.py value appName)
+ifeq ($(strip $(APP_NAME)),)
+$(error brand.py failed to read appName - check python3 and Sources/OpenMountCore/Services/Brand.swift)
+endif
 BUNDLE := $(APP_NAME).app
 BINARY := build/release/$(APP_NAME)
 
@@ -43,6 +49,7 @@ app: build
 	@mkdir -p "$(BUNDLE)/Contents/Resources"
 	cp "$(BINARY)" "$(BUNDLE)/Contents/MacOS/$(APP_NAME)"
 	cp Packaging/Info.plist "$(BUNDLE)/Contents/Info.plist"
+	@python3 scripts/brand.py stamp "$(BUNDLE)/Contents/Info.plist"
 	cp Packaging/entitlements.plist "$(BUNDLE)/Contents/Resources/Entitlements.plist"
 	codesign --force --sign - --entitlements Packaging/entitlements.plist "$(BUNDLE)"
 	@echo "Built $(BUNDLE)"

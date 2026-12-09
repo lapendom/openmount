@@ -22,7 +22,7 @@ final class NetworkMonitor {
                 self?.onNetworkChange?(online)
             }
         }
-        monitor.start(queue: DispatchQueue(label: "org.openmount.network"))
+        monitor.start(queue: DispatchQueue(label: "\(Brand.logSubsystem).network"))
 
         let center = NSWorkspace.shared.notificationCenter
         wakeObserver = center.addObserver(

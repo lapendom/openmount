@@ -19,7 +19,7 @@ enum OAuthError: LocalizedError {
             return """
             The sign-in redirect port 53682 is already in use\(hint.isEmpty ? "" : " (held by \(hint))"). \
             This usually means a stale sign-in process from an earlier session. \
-            OpenMount clears its own orphans at launch; if this persists, close the other \
+            \(Brand.appName) clears its own orphans at launch; if this persists, close the other \
             sign-in or run: kill $(lsof -ti :53682)
             """
         }

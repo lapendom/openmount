@@ -24,7 +24,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         super.init()
 
         if let button = statusItem.button {
-            button.image = NSImage(systemSymbolName: "externaldrive", accessibilityDescription: "OpenMount")
+            button.image = NSImage(systemSymbolName: "externaldrive", accessibilityDescription: Brand.appName)
             button.action = #selector(statusItemClicked)
             button.target = self
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -55,7 +55,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         } else {
             symbolName = "externaldrive"
         }
-        button.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "OpenMount")
+        button.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: Brand.appName)
     }
 
     // MARK: Interactions
@@ -96,9 +96,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     private func showMenu() {
         let menu = NSMenu()
-        menu.addItem(withTitle: "About OpenMount", action: #selector(showAbout), keyEquivalent: "")
+        menu.addItem(withTitle: "About \(Brand.appName)", action: #selector(showAbout), keyEquivalent: "")
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit OpenMount", action: #selector(quit), keyEquivalent: "q")
+        menu.addItem(withTitle: "Quit \(Brand.appName)", action: #selector(quit), keyEquivalent: "q")
         for item in menu.items {
             item.target = self
         }

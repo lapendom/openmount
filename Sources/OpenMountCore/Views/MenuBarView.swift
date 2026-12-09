@@ -64,7 +64,7 @@ struct MenuBarView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Text("OpenMount")
+            Text(Brand.appName)
                 .font(.headline)
             Spacer()
             Button {
@@ -355,7 +355,7 @@ struct DriveRow: View {
         guard mounts.canRefreshFolders(drive) else {
             mounts.reportRefreshFailure(
                 drive,
-                RcloneError.unexpectedMountState("Eject and remount this drive in OpenMount to refresh folders.")
+                RcloneError.unexpectedMountState("Eject and remount this drive in \(Brand.appName) to refresh folders.")
             )
             return
         }

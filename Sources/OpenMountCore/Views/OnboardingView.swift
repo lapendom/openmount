@@ -60,7 +60,7 @@ struct OnboardingView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Welcome to OpenMount")
+            Text("Welcome to \(Brand.appName)")
                 .font(.title2.weight(.bold))
             Text("Mount Google Drive, OneDrive, Dropbox, S3 and SFTP as native volumes - powered by rclone, streaming on demand, nothing synced to your whole disk.")
                 .font(.callout)
@@ -98,7 +98,7 @@ struct OnboardingView: View {
                         .foregroundColor(.red)
                         .font(.caption)
                 case .missing:
-                    Text("rclone is the battle-tested open-source engine behind every mount. OpenMount installs it into its own Application Support folder (no system changes).")
+                    Text("rclone is the battle-tested open-source engine behind every mount. \(Brand.appName) installs it into its own Application Support folder (no system changes).")
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -145,7 +145,7 @@ struct OnboardingView: View {
                     Spacer()
                     stateBadge(dependencies.fuseTState)
                 }
-                Text("Optional: OpenMount's default NFS engine needs no FUSE, no kernel extensions, and no Recovery-Mode changes. FUSE-T only matters if you prefer drives that appear as local disks instead of network volumes.")
+                Text("Optional: \(Brand.appName)'s default NFS engine needs no FUSE, no kernel extensions, and no Recovery-Mode changes. FUSE-T only matters if you prefer drives that appear as local disks instead of network volumes.")
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -196,10 +196,10 @@ struct OnboardingView: View {
                     stateBadge(dependencies.macFuseState)
                 }
                 if dependencies.macFuseState.isOK {
-                    Text("Detected. OpenMount will use it only when a drive is set to the FUSE engine.")
+                    Text("Detected. \(Brand.appName) will use it only when a drive is set to the FUSE engine.")
                         .font(.caption).foregroundColor(.secondary)
                 } else {
-                    Text("Not installed. Installing macFUSE requires lowering system security (Recovery Mode) on Apple Silicon; OpenMount never does that for you. Use the NFS engine or FUSE-T instead.")
+                    Text("Not installed. Installing macFUSE requires lowering system security (Recovery Mode) on Apple Silicon; \(Brand.appName) never does that for you. Use the NFS engine or FUSE-T instead.")
                         .font(.caption).foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }

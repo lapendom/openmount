@@ -66,7 +66,7 @@ struct GeneralSettingsTab: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Start OpenMount at login", isOn: $loginAtLogin)
+                Toggle("Start \(Brand.appName) at login", isOn: $loginAtLogin)
                     .onChange(of: loginAtLogin) { enabled in
                         Task {
                             do {
@@ -92,11 +92,11 @@ struct GeneralSettingsTab: View {
 
             Section {
                 Toggle("Re-mount drives after wake / network recovery", isOn: $store.settings.remountOnWake)
-                Toggle("Unmount all drives when OpenMount quits", isOn: $store.settings.unmountAllOnQuit)
+                Toggle("Unmount all drives when \(Brand.appName) quits", isOn: $store.settings.unmountAllOnQuit)
             } header: {
                 Text("Behavior")
             } footer: {
-                Text("By default mounts keep running when OpenMount quits (like external drives). At the next launch OpenMount adopts them again.")
+                Text("By default mounts keep running when \(Brand.appName) quits (like external drives). At the next launch \(Brand.appName) adopts them again.")
             }
 
             Section {
@@ -194,7 +194,7 @@ struct BinariesSettingsTab: View {
             } header: {
                 Text("rclone")
             } footer: {
-                Text("Search order: custom path below, ~/Library/Application Support/OpenMount/bin, /opt/homebrew/bin, /usr/local/bin, PATH.")
+                Text("Search order: custom path below, ~/Library/Application Support/\(Brand.supportDirectoryName)/bin, /opt/homebrew/bin, /usr/local/bin, PATH.")
             }
 
             Section {
@@ -345,7 +345,7 @@ struct CacheSettingsTab: View {
             } header: {
                 Text("Cache files")
             } footer: {
-                Text("Each drive keeps its VFS cache in a private folder under \(cacheDirectory.path) (excluded from Time Machine). Caps per drive are set in each drive's options (default: 5 GB, 24 h).")
+                Text("Each drive keeps its VFS cache in a private folder under \(cacheDirectory.path) (excluded from Time Machine). Caps per drive are set in each drive's options (default: \(Brand.defaultCacheMaxSizeGB) GB, \(Brand.defaultCacheMaxAgeHours) h).")
             }
         }
         .formStyle(.grouped)
@@ -412,14 +412,18 @@ struct AboutSettingsTab: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("OpenMount") { Text(appVersion) }
-                LabeledContent("License") { Text("MIT") }
+                LabeledContent(Brand.appName) { Text(appVersion) }
+                LabeledContent("License") { Text(Brand.license) }
                 LabeledContent("Engine") { Text("rclone (MIT)") }
+                LabeledContent("Project") { Link("View source", destination: URL(string: Brand.repositoryURL)!) }
+                LabeledContent("Copyright") { Text(Brand.copyright) }
             } header: {
                 Text("About")
+            } footer: {
+                Text(Brand.tagline)
             }
             Section {
-                Text("OpenMount is open source and delegates all cloud protocols to rclone. Mounts use the rclone NFS engine by default: kext-less, unprivileged, and zero-dependency. FUSE-T or macFUSE can be used instead for local-disk semantics.")
+                Text("\(Brand.appName) is open source and delegates all cloud protocols to rclone. Mounts use the rclone NFS engine by default: kext-less, unprivileged, and zero-dependency. FUSE-T or macFUSE can be used instead for local-disk semantics.")
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
             } header: {
@@ -431,7 +435,7 @@ struct AboutSettingsTab: View {
             } header: {
                 Text("Credits")
             } footer: {
-                Text("FUSE-T is free for personal use; a commercial license applies when embedding it in a product. OpenMount only installs it as a system component and drives rclone's own FUSE integration.")
+                Text("FUSE-T is free for personal use; a commercial license applies when embedding it in a product. \(Brand.appName) only installs it as a system component and drives rclone's own FUSE integration.")
             }
         }
         .formStyle(.grouped)

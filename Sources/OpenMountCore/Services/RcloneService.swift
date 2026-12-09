@@ -431,7 +431,7 @@ final class RcloneService: ObservableObject {
         // OPEN FILE; Finder thumbnailing fans out over dozens of files
         // at once. 2 MB bounds that memory without hurting interactive
         // reads.
-        args += ["--buffer-size", "2M"]
+        args += ["--buffer-size", "\(Brand.defaultBufferSizeMB)M"]
         if let ahead = vfs.readAheadMB {
             args += ["--vfs-read-ahead", "\(ahead)M"]
         }
@@ -585,7 +585,7 @@ final class RcloneService: ObservableObject {
             "-o", "port=\(port)",
             "-o", "mountport=\(port)",
             "-o", "tcp",
-            "-o", "soft,timeo=600,retrans=2",
+            "-o", "soft,timeo=\(Brand.defaultNFSTimeoutSeconds * 10),retrans=\(Brand.defaultNFSRetrans)",
             spec,
             drive.mountPath,
         ]

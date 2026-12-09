@@ -164,7 +164,7 @@ final class MountManager: ObservableObject {
                     )
                 }
                 throw RcloneError.unexpectedMountState(
-                    "Something is already mounted at \(drive.mountPath). If this is a leftover OpenMount mount, relaunch the app to adopt it, or eject it in Finder."
+                    "Something is already mounted at \(drive.mountPath). If this is a leftover \(Brand.appName) mount, relaunch the app to adopt it, or eject it in Finder."
                 )
             }
 
@@ -263,7 +263,7 @@ final class MountManager: ObservableObject {
     func unmount(
         _ drive: CloudDrive,
         force: Bool = false,
-        drainDeadline: TimeInterval = 60,
+        drainDeadline: TimeInterval = TimeInterval(Brand.defaultDrainDeadlineSeconds),
         preserveMountPoint: Bool = false
     ) async {
         let id = drive.id
@@ -417,7 +417,7 @@ final class MountManager: ObservableObject {
         }
     }
 
-    func ejectAll(drainDeadline: TimeInterval = 60) async {
+    func ejectAll(drainDeadline: TimeInterval = TimeInterval(Brand.defaultDrainDeadlineSeconds)) async {
         for drive in store.drives where phase(for: drive.id) == .mounted {
             // Preserve mount points: the quit-path unmount detaches with
             // plain umount so /Volumes directories survive for the
@@ -574,7 +574,7 @@ final class MountManager: ObservableObject {
     /// main actor so a stale NFS mount can never block UI responsiveness.
     func refreshFolder(_ folder: URL, on drive: CloudDrive) async throws {
         guard let client = activeClient(for: drive.id) else {
-            throw RcloneError.unexpectedMountState("Eject and remount this drive in OpenMount to refresh folders.")
+            throw RcloneError.unexpectedMountState("Eject and remount this drive in \(Brand.appName) to refresh folders.")
         }
         let mountPath = drive.mountPath
         let driveName = drive.name
@@ -690,7 +690,7 @@ final class MountManager: ObservableObject {
             } else {
                 setFailed(
                     drive.id,
-                    "\(drive.mountPath) is occupied by a volume that is not an OpenMount mount. Eject it in Finder (or remove the directory) and mount \(drive.name) again."
+                    "\(drive.mountPath) is occupied by a volume that is not an \(Brand.appName) mount. Eject it in Finder (or remove the directory) and mount \(drive.name) again."
                 )
             }
         }
@@ -939,7 +939,7 @@ final class MountManager: ObservableObject {
 /// "localhost" there, so OpenMount mounts through an /etc/hosts alias
 /// instead - the same trick FUSE-T uses to appear as "fuse-t".
 enum ServerHostsAlias {
-    static let alias = "OpenMount"
+    static let alias = Brand.nfsServerName
     static let hostsPath = "/etc/hosts"
 
     /// True when the alias already resolves (probe without prompting).

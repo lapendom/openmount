@@ -22,7 +22,7 @@ enum DependencyError: LocalizedError {
         case .noPkgAsset:
             return "No installer package found in the latest FUSE-T release."
         case .notManagedBinary:
-            return "Updates are only supported for the rclone binary managed by OpenMount (in Application Support)."
+            return "Updates are only supported for the rclone binary managed by \(Brand.appName) (in Application Support)."
         }
     }
 }
@@ -192,12 +192,13 @@ final class DependencyManager: ObservableObject {
     }
 
     func installRcloneViaDownload() async throws {
-        setRcloneInstalling("Contacting downloads.rclone.org ...")
+        let host = URL(string: Brand.rcloneDownloadURL)?.host ?? Brand.rcloneDownloadURL
+        setRcloneInstalling("Contacting \(host) ...")
         do {
             let arch = System.cpuArch
             let version = try await latestRcloneVersion()
             let zipName = "rclone-v\(version)-osx-\(arch).zip"
-            let base = "https://downloads.rclone.org/v\(version)"
+            let base = "\(Brand.rcloneDownloadURL)/v\(version)"
 
             setRcloneInstalling("Downloading rclone \(version) (\(arch)) ...")
             let zipURL = URL(string: "\(base)/\(zipName)")!
@@ -245,7 +246,7 @@ final class DependencyManager: ObservableObject {
     }
 
     func latestRcloneVersion() async throws -> String {
-        let url = URL(string: "https://downloads.rclone.org/version.txt")!
+        let url = URL(string: "\(Brand.rcloneDownloadURL)/version.txt")!
         let (data, _) = try await session.data(from: url)
         let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.hasPrefix("rclone v") else {
@@ -273,7 +274,7 @@ final class DependencyManager: ObservableObject {
     func extractRcloneBinary(zipData: Data, into destination: URL) async throws -> URL {
         let fm = FileManager.default
         let workDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("openmount-rclone-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("\(Brand.appName.lowercased())-rclone-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: workDir, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: workDir) }
 

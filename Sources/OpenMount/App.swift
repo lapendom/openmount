@@ -71,7 +71,7 @@ final class AppModel: ObservableObject {
         await mounts.reconcileAtLaunch()
         await mounts.mountDrivesFlaggedForLogin()
         let driveCount = store.drives.count
-        Log.app.info("OpenMount started (\(driveCount) drive(s) configured)")
+        Log.app.info("\(Brand.appName) started (\(driveCount) drive(s) configured)")
     }
 }
 
@@ -102,7 +102,7 @@ struct OpenMountApp: App {
         .windowResizability(.contentSize)
         .defaultPosition(.center)
 
-        Window("OpenMount Settings", id: "settings") {
+        Window("\(Brand.appName) Settings", id: "settings") {
             SettingsView(
                 store: model.store,
                 dependencies: model.dependencies,
@@ -175,7 +175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Titles of the app's SwiftUI utility scenes.
     private static let utilityWindowTitles = [
-        "New Connection", "OpenMount Settings", "Get Started",
+        "New Connection", "\(Brand.appName) Settings", "Get Started",
     ]
 
     /// Centers a window on a screen's visible frame.
@@ -194,7 +194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let anyMounted = model.store.drives.contains { model.mounts.phase(for: $0.id) == .mounted }
         guard anyMounted else { return .terminateNow }
         Task {
-            await model.mounts.ejectAll(drainDeadline: 10)
+            await model.mounts.ejectAll(drainDeadline: TimeInterval(Brand.quitDrainDeadlineSeconds))
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
