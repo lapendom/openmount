@@ -216,8 +216,8 @@ final class MountManager: ObservableObject {
             installExitWatcher(for: drive)
             installStatsPoller(for: drive)
         } catch {
-                        RCCredentialStore.remove(driveID: id, in: store.directory)
-// Roll back only what THIS call started. A foreign volume at
+            RCCredentialStore.remove(driveID: id, in: store.directory)
+            // Roll back only what THIS call started. A foreign volume at
             // the mount path (USB disk, DMG, share) must never be unmounted
             // by us; it is indistinguishable from "not ours" only until we
             // spawned, so the force-unmount is gated on our own spawn.
