@@ -13,17 +13,17 @@
 - ✅ 455 tests, 100% line coverage, CI-enforced
 - ✅ Homebrew distribution (brew install --cask sulthonzh/tap/openmount)
 
-## In progress
+## Fork capabilities (in-repo, shippable only by signing forks)
 
-- 🔄 FSKit engine (code complete, gated on Apple Developer Program
-  enrollment - the entitlement is kernel-enforced)
+- 🔧 FSKit engine: code complete in this repo. The fskit entitlement
+  is kernel-enforced, and this project never enrolls in the Apple
+  Developer Program, so it ships only from a fork whose operator
+  brings their own Developer ID.
 
 ## Planned
 
 - 🔜 Offline sync - files available without internet, edits sync
   on reconnect (Mountain Duck charges $49 for this alone)
-- 🔜 FSKit local-disk engine - drives appear as real disks, not
-  network volumes (unique: no competitor has this on Mac)
 - 🔜 One-click encryption wizard - rclone crypt without the terminal
 
 ## Not planned

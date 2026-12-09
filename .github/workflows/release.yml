@@ -76,13 +76,14 @@ jobs:
             echo "signed=true" >> "$GITHUB_OUTPUT"
             echo "Signing mode: Developer ID + notarization."
           else
-            # Unsigned releases are allowed while the Apple Developer
-            # Program enrollment is pending. The tap's cask clears the
-            # quarantine attribute with an install-time disclosure (so
-            # brew users launch with no Gatekeeper prompt), and the
-            # release notes document the manual-download workaround.
-            # The moment the five secrets are configured, every later
-            # release signs and notarizes automatically.
+            # This repo deliberately never enrolls in the Apple
+            # Developer Program: unsigned (ad-hoc) releases are the
+            # permanent mode. The tap's cask clears the quarantine
+            # attribute with an install-time disclosure (so brew users
+            # launch with no Gatekeeper prompt), and the release notes
+            # document the manual-download workaround. A fork that
+            # configures the five secrets gets signed, notarized
+            # releases automatically from this same pipeline.
             echo "signed=false" >> "$GITHUB_OUTPUT"
             echo "::warning::Signing secrets incomplete - publishing an UNSIGNED (ad-hoc) release titled accordingly. Configure MACOS_CERTIFICATE_P12, MACOS_CERTIFICATE_PASSWORD, AC_API_KEY_ID, AC_API_KEY_ISSUER, AC_API_KEY_CONTENT to switch to Developer ID + notarization automatically."
           fi
