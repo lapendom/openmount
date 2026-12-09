@@ -5,22 +5,22 @@ tool on macOS. Your sponsorship keeps it that way.
 
 ## Why sponsor
 
-- **A 100% coverage gate** runs on every commit - CI minutes aren't free
+- **A 100% line-coverage gate** runs on every commit - CI minutes
+  aren't free, and the discipline catches regressions before they
+  ship
 - **Releases ship** through Homebrew and GitHub - the pipeline
   is maintained by one person
 - **Issues get answered** - sponsors get priority, everyone gets
   a response
-- **The 100% coverage gate** catches regressions before they ship -
-  this discipline takes time and money
 
 ## Sponsor tiers
 
 | Tier | Amount | What you get |
 |---|---|---|
-| ☕ Supporter | $2/month | Your name in the changelog |
+| ☕ Supporter | $2/month | Your name in the release notes |
 | 💪 Believer | $5/month | Vote on feature priorities (issue reactions) |
-| 🚀 Sponsor | $20/month | Your name in the README footer + priority issue triage |
-| 🏢 Company | $100/month | Logo in the README + priority support + feature input |
+| 🚀 Sponsor | $20/month | Priority issue triage + your name in the release notes |
+| 🏢 Company | $100/month | Logo in the release notes + priority support + feature input |
 
 ## Other ways to support
 

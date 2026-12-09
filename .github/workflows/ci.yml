@@ -27,3 +27,16 @@ jobs:
         run: |
           ./scripts/build.sh release
           ./scripts/test.sh
+
+  # AGENTS.md rule 1: the attribution audit must pass after every
+  # merge. Enforced here so the rule is a gate, not a habit.
+  attribution-audit:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Contributor attribution audit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/attribution-audit.sh

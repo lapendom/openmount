@@ -8,6 +8,8 @@
 	<string>OpenMount</string>
 	<key>CFBundleExecutable</key>
 	<string>OpenMount</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon.icns</string>
 	<key>CFBundleIdentifier</key>
 	<string>org.openmount.app</string>
 	<key>CFBundleInfoDictionaryVersion</key>

@@ -45,12 +45,17 @@ test-coverage:
 # Assemble the .app bundle (LSUIElement menu bar app) with an ad-hoc
 # signature. Ad-hoc is the permanent stance; signed releases are a
 # fork capability (see .github/workflows/release.yml).
+# The app icon compiles from Packaging/AppIcon.iconset when present
+# (icon-less forks skip the step cleanly).
 app: build
 	@mkdir -p "$(BUNDLE)/Contents/MacOS"
 	@mkdir -p "$(BUNDLE)/Contents/Resources"
 	cp "$(BINARY)" "$(BUNDLE)/Contents/MacOS/$(APP_NAME)"
 	cp Packaging/Info.plist "$(BUNDLE)/Contents/Info.plist"
 	@python3 scripts/brand.py stamp "$(BUNDLE)/Contents/Info.plist"
+ifneq ($(wildcard Packaging/AppIcon.iconset),)
+	@iconutil --convert icns Packaging/AppIcon.iconset --output "$(BUNDLE)/Contents/Resources/AppIcon.icns"
+endif
 	cp Packaging/entitlements.plist "$(BUNDLE)/Contents/Resources/Entitlements.plist"
 	codesign --force --sign - --entitlements Packaging/entitlements.plist "$(BUNDLE)"
 	@echo "Built $(BUNDLE)"
