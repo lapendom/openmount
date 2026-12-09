@@ -108,6 +108,9 @@ final class MountManager: ObservableObject {
         try? FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
         try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: logs.path)
         self.logsDirectory = logs
+        // After all stored properties are initialized (Swift requires
+        // this ordering before self can be captured).
+        observeFinderSyncRefresh()
     }
 
     /// Test seam: drops the in-memory runtime/process/rc state exactly
