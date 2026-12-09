@@ -428,7 +428,7 @@ struct RcloneServiceMoreTests {
         )
                 #expect(fx.rcloneCalls() == [
             "version",
-            "--config \(service.configURL.path) config create work drive --non-interactive --obscure client_id abc region eu",
+            "--config \(service.configURL.path) config create work drive --non-interactive --obscure client_id ${env:OM_CONFIG_CLIENT_ID} region ${env:OM_CONFIG_REGION}",
         ])
     }
 

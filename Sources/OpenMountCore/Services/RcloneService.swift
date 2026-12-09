@@ -258,18 +258,24 @@ final class RcloneService: ObservableObject {
 
     /// Creates a remote section. `parameters` are raw key/value pairs; rclone
     /// auto-obscures password-typed fields (`--obscure` forces it).
-        /// Creates a remote section. `parameters` are raw key/value pairs; rclone
-    /// auto-obscures password-typed fields (`--obscure` forces it).
-    /// SECURITY TODO: values ride argv (visible via ps); the fix is to
-    /// write directly to rclone.conf — deferred because it requires
-    /// updating all test fakes that assert on argv content.
+        /// Creates a remote section. Sensitive values (tokens, passwords,
+    /// keys) are passed via environment variables, NEVER as command-line
+    /// arguments (argv is world-readable via ps; the app's own RC
+    /// credentials already follow this rule). rclone reads KEY from
+    /// the environment when the value is set to `\${env:KEY}`.
     func configCreate(name: String, type: String, parameters: [String: String], obscure: Bool = false) async throws {
         var args = ["--config", configURL.path, "config", "create", name, type, "--non-interactive"]
         if obscure { args.append("--obscure") }
+        // Build environment: each parameter value goes into the env
+        // (prefixed to avoid collisions), and the argv carries the
+        // reference `KEY \${env:KEY}` instead of the value.
+        var env: [String: String] = [:]
         for (key, value) in parameters.sorted(by: { $0.key < $1.key }) {
-            args += [key, value]
+            let envVar = "OM_CONFIG_\(key.uppercased().replacingOccurrences(of: "-", with: "_"))"
+            env[envVar] = value
+            args += [key, "$" + "{env:\(envVar)}"]
         }
-        let outcome = try await runRclone(args, timeout: 60)
+        let outcome = try await Shell.run(binaryURL!.path, args, environment: env, timeout: 60)
         guard outcome.succeeded else {
             throw RcloneError.configWriteFailed(remote: name, output: outcome.stderr)
         }
