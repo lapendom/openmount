@@ -85,7 +85,13 @@ final class ConfigStore: ObservableObject {
 
     // MARK: - Load / persist
 
+    /// True when the last load failed (corrupt file). Persist is
+    /// blocked until the failure is acknowledged so a corrupt file
+    /// is never silently overwritten with an empty drive list.
+    private(set) var loadFailed = false
+
     func load() {
+        loadFailed = false
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
         do {
             let data = try Data(contentsOf: fileURL)
@@ -100,11 +106,24 @@ final class ConfigStore: ObservableObject {
             drives = decoded.drives
             settings = decoded.settings
         } catch {
-            Log.config.error("Failed to load config.json: \(error.localizedDescription, privacy: .public)")
+            loadFailed = true
+            // Move the corrupt file aside so the next persist doesn't
+            // silently destroy the user's drive list.
+            let backup = fileURL.appendingPathExtension("corrupt")
+            try? FileManager.default.moveItem(at: fileURL, to: backup)
+            Log.config.error("config.json was corrupt (\(error.localizedDescription, privacy: .public)); moved to \(backup.lastPathComponent, privacy: .public). The drive list was NOT loaded.")
         }
     }
 
+    /// Acknowledges a load failure and unblocks persist.
+    func acknowledgeLoadFailure() {
+        loadFailed = false
+    }
+
     private func persist() {
+        // Never overwrite a file that failed to load: the in-memory
+        // state is incomplete and saving would destroy the user's data.
+        guard !loadFailed else { return }
         let payload = Persisted(drives: drives, settings: settings)
         do {
             let encoder = JSONEncoder()

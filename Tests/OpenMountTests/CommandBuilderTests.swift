@@ -188,7 +188,16 @@ struct CommandBuilderTests {
             logFile: "/log",
         cacheDir: "/cache"
         )
-        #expect(args.suffix(2) == ["--vfs-read-chunk-streams", "4"])
+        // Extra arguments are placed BEFORE the security-critical flags
+        // so the app's binding and auth always win (last-wins).
+        #expect(args.contains("--vfs-read-chunk-streams"))
+        #expect(args.contains("4"))
+        // Security flags are last: rc-addr must not be overridable.
+        let rcAddrIndex = args.firstIndex(of: "--rc-addr")
+        let extraIndex = args.firstIndex(of: "--vfs-read-chunk-streams")
+        #expect(extraIndex != nil)
+        #expect(rcAddrIndex != nil)
+        #expect(extraIndex! < rcAddrIndex!)
     }
 
     @Test func unlimitedCacheOmitsFlags() {

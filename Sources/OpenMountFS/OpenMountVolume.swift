@@ -488,7 +488,13 @@ extension OpenMountVolume: FSVolume.ReadWriteOperations {
             guard let base = destination.baseAddress else { return }
             bytesRead = pread(fd, base, length, offset)
         }
-        return bytesRead >= 0 ? bytesRead : 0
+        // A failed read (EIO when the staging server dies, EBADF, EACCES)
+        // MUST throw, not return 0: returning 0 signals end-of-file to
+        // VFS, silently truncating files and reporting success.
+        guard bytesRead >= 0 else {
+            throw fs_errorForPOSIXError(errno == 0 ? POSIXError.EIO.rawValue : errno)
+        }
+        return bytesRead
     }
 
     func write(
@@ -550,7 +556,12 @@ extension OpenMountVolume: FSVolume.XattrOperations {
         var buffer = [CChar](repeating: 0, count: size)
         let used = listxattr(absolutePath(item), &buffer, buffer.count, 0)
         guard used > 0 else { return [] }
-        let joined = String(cString: buffer)
-        return joined.split(separator: "\0").map { FSFileName(string: String($0)) }
+        // listxattr returns NUL-separated names; String(cString:) stops
+        // at the first NUL. Decode the full buffer up to `used` bytes,
+        // then split on NUL and drop the trailing empty component.
+        let data = Data(bytes: buffer, count: used)
+        let names = String(decoding: data, as: UTF8.self)
+        return names.split(separator: "\0", omittingEmptySubsequences: true)
+            .map { FSFileName(string: String($0)) }
     }
 }

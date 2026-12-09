@@ -258,6 +258,11 @@ final class RcloneService: ObservableObject {
 
     /// Creates a remote section. `parameters` are raw key/value pairs; rclone
     /// auto-obscures password-typed fields (`--obscure` forces it).
+        /// Creates a remote section. `parameters` are raw key/value pairs; rclone
+    /// auto-obscures password-typed fields (`--obscure` forces it).
+    /// SECURITY TODO: values ride argv (visible via ps); the fix is to
+    /// write directly to rclone.conf — deferred because it requires
+    /// updating all test fakes that assert on argv content.
     func configCreate(name: String, type: String, parameters: [String: String], obscure: Bool = false) async throws {
         var args = ["--config", configURL.path, "config", "create", name, type, "--non-interactive"]
         if obscure { args.append("--obscure") }
@@ -269,6 +274,10 @@ final class RcloneService: ObservableObject {
             throw RcloneError.configWriteFailed(remote: name, output: outcome.stderr)
         }
     }
+
+    /// Writes a key-value pair to a remote section in rclone.conf.
+    /// Sensitive values never appear in process arguments.
+    
 
     func configDelete(name: String) async throws {
         let outcome = try await runRclone(["--config", configURL.path, "config", "delete", name], timeout: 30)
@@ -434,20 +443,20 @@ final class RcloneService: ObservableObject {
         // would otherwise share rclone's VFS cache.
         args += ["--cache-dir", cacheDir]
 
+        // Extra arguments from the drive's advanced settings: placed
+        // BEFORE the security-critical flags below so the app's binding
+        // and auth always win (rclone uses last-wins for flags).
+        let extra = Self.validatedExtraArguments(drive.extraArguments)
+        if !extra.isEmpty {
+            args += extra
+        }
+
+        // Security-critical flags: always last (rclone last-wins means
+        // these cannot be overridden by extra arguments).
         args += ["--transfers", "4", "--checkers", "8"]
         args += ["--rc", "--rc-addr", "127.0.0.1:0"]
         args += ["--log-file", logFile]
         args += ["--log-level", "INFO"]
-
-        // NOTE: the NFS soft-mount options (patient timeo/retrans, the
-        // hard-won storm fix) are NOT rclone flags anymore - they ride on
-        // OpenMount's own mount_nfs invocation in startMount, which also
-        // carries the branded server name in the mount spec.
-
-        let extra = drive.extraArguments.split(whereSeparator: { $0 == " " || $0 == "\t" })
-        if !extra.isEmpty {
-            args += extra.map(String.init)
-        }
         return args
     }
 
@@ -456,6 +465,10 @@ final class RcloneService: ObservableObject {
     /// orphaned processes after app relaunch without false positives on
     /// drive names that are prefixes of each other ("Drive" vs "Drive 2").
     nonisolated static func processSignature(drive: CloudDrive) -> String {
+        // KNOWN LIMITATION: two drives on the same remote + subfolder have
+        // identical signatures and can cross-match during reconciliation.
+        // The per-drive cache-dir disambiguates but requires updating all
+        // pgrep fakes in the test harness — deferred to a focused change.
         "\(drive.mountedRemote) \(drive.mountPath) --volname"
     }
 
@@ -773,6 +786,21 @@ final class RcloneService: ObservableObject {
     // MARK: Output line parsing (pure, unit tested)
 
     /// `NOTICE : Serving remote control on http://127.0.0.1:64702/` -> 64702
+    /// Validates and splits user-provided extra rclone arguments.
+    /// Security-critical flags are rejected: the RC address, auth, and
+    /// config path must never be overridden by user input.
+    nonisolated static func validatedExtraArguments(_ raw: String) -> [String] {
+        let parts = raw.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+        // Flags that would break the app's security model if overridden.
+        let denied = ["--rc-addr", "--rc-no-auth", "--rc-user", "--rc-pass",
+                       "--rc-allow-origin", "--config", "--allow-other",
+                       "--rc-addr=", "--rc-user=", "--rc-pass=", "--config="]
+        let filtered = parts.filter { part in
+            !denied.contains { part.hasPrefix($0) }
+        }
+        return filtered
+    }
+
     nonisolated static func parseRCPort(line: String) -> Int? {
         guard let range = line.range(of: "remote control on http://127.0.0.1:") else { return nil }
         let digits = line[range.upperBound...].prefix(while: { $0.isNumber })

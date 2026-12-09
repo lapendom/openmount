@@ -426,7 +426,7 @@ struct RcloneServiceMoreTests {
             parameters: ["client_id": "abc", "region": "eu"],
             obscure: true
         )
-        #expect(fx.rcloneCalls() == [
+                #expect(fx.rcloneCalls() == [
             "version",
             "--config \(service.configURL.path) config create work drive --non-interactive --obscure client_id abc region eu",
         ])

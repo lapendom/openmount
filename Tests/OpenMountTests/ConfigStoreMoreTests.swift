@@ -135,6 +135,44 @@ final class ConfigStoreMoreTests {
     /// defaults explicitly (readChunkSizeMB 32, readAheadMB 256): loading
     /// migrates them so existing drives get thumbnail-sized reads
     /// without a manual edit. Custom values are preserved.
+    /// Corrupt config: the file is moved aside, drives are NOT loaded,
+    /// and persist is blocked until acknowledged.
+    @Test func corruptConfigMovesAsideAndBlocksPersist() throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        // Write a corrupt config.
+        try "not valid json {{{".data(using: .utf8)?
+            .write(to: fx.root.appendingPathComponent("config.json"))
+
+        let store = ConfigStore(directory: fx.root)
+        store.load()
+
+        // The corrupt file was moved aside.
+        #expect(!FileManager.default.fileExists(
+            atPath: fx.root.appendingPathComponent("config.json").path))
+        #expect(FileManager.default.fileExists(
+            atPath: fx.root.appendingPathComponent("config.json.corrupt").path))
+
+        // Drives were NOT loaded.
+        #expect(store.drives.isEmpty)
+
+        // Persist is blocked (loadFailed = true).
+        store.upsert(CloudDrive(
+            name: "Should Not Persist", remoteName: "omremote",
+            provider: .googleDrive, mountPath: "/tmp/should-not-persist"))
+        #expect(!FileManager.default.fileExists(
+            atPath: fx.root.appendingPathComponent("config.json").path))
+
+        // Acknowledge and persist works again.
+        store.acknowledgeLoadFailure()
+        // Trigger a persist via mutation.
+        store.upsert(CloudDrive(
+            name: "After Ack", remoteName: "omremote",
+            provider: .googleDrive, mountPath: "/tmp/after-ack"))
+        #expect(FileManager.default.fileExists(
+            atPath: fx.root.appendingPathComponent("config.json").path))
+    }
+
     @Test func loadMigratesTheOldChunkAndReadAheadDefaults() throws {
         let fx = Fixtures()
         defer { fx.cleanup() }
