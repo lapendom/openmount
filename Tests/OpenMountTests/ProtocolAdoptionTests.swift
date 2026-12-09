@@ -5,11 +5,10 @@ import Foundation
 @testable import OpenMount
 #endif
 
-/// Proves the ServiceProtocols contracts are usable, not decorative.
-/// REBRANDING.md hands forks exactly this recipe: a view generic over
-/// the abstraction, existential references, and the concrete services
-/// flowing through both. If the contract stops working against real
-/// instances, this suite fails first.
+/// Proves the ServiceProtocols contracts are usable, not decorative:
+/// a view generic over the abstraction, existential references, and
+/// the concrete services flowing through both. If the contract stops
+/// working against real instances, this suite fails first.
 @MainActor
 struct ProtocolAdoptionTests {
 

@@ -81,12 +81,6 @@ files are encrypted before they leave your Mac. Your cloud provider
 stores ciphertext, not your data. Configure it manually via the
 drive wizard (see [rclone crypt docs](https://rclone.org/crypt/)).
 
-## QuadByte (the company behind OpenMount)
-
-OpenMount is maintained by [QuadByte](https://github.com/quadbyte).
-A paid version with additional professional features is available at
-[quadbyte/openmount](https://github.com/quadbyte/openmount).
-
 ## Support OpenMount
 
 OpenMount is free, open source, and built to be the best cloud-mount
@@ -94,31 +88,13 @@ tool on macOS. If it saves you time:
 
 - **[♥ Sponsor on GitHub](https://github.com/sponsors/sulthonzh)** -
   $5/month keeps the CI running and the releases shipping
-- **[Book a setup session](https://cal.com/quadbyte/openmount)** -
-  hands-on help configuring your drives ($150/hour)
 - **[Report an issue](https://github.com/sulthonzh/openmount/issues)** -
   bug reports and feature requests are how the product improves
 
 ## Contributing
 
 OpenMount is community-driven. Feature requests and code
-contributions are welcome. Contributors with merged PRs receive
-the App Store version for free. See [CONTRIBUTING.md](CONTRIBUTING.md).
-
-## Built to be forked
-
-OpenMount is structured for companies that want to rebrand it and
-ship their own commercial product (the MIT license allows exactly
-that). The entire identity - app name, bundle id, mount server name,
-storage paths, download endpoints, and every performance default -
-lives in one file, `Sources/OpenMountCore/Services/Brand.swift`, and
-the build stamps the app bundle from it automatically. Service
-surfaces are compile-enforced contracts, so a fork can swap
-implementations without rewriting views.
-
-See [REBRANDING.md](REBRANDING.md) for the complete fork guide:
-what follows one file, what needs a checklist, and the license
-obligations.
+contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Requirements
 

@@ -91,7 +91,7 @@ contract is the seam for forks and third-party integrations: swap
 implementations at the `AppModel` composition root, or type a custom
 view generic over the protocol - the proven pattern lives in
 `Tests/OpenMountTests/ProtocolAdoptionTests.swift`. See
-`REBRANDING.md` for the full fork guide.
+`Sources/OpenMountCore/Services/Brand.swift` (the single-file identity).
 
 ### Rule 6: Drive configuration is per-drive, settings are per-app
 
@@ -142,7 +142,7 @@ contract.
 
 Adding a user-visible string that names the product? Interpolate
 `Brand.appName`. Adding a tunable default? It belongs in `Brand` with
-a consumer. See `REBRANDING.md` for the fork guide.
+a consumer. `Brand.swift` carries the identity contract.
 
 ---
 

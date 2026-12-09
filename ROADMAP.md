@@ -25,9 +25,6 @@
 - 🔜 FSKit local-disk engine - drives appear as real disks, not
   network volumes (unique: no competitor has this on Mac)
 - 🔜 One-click encryption wizard - rclone crypt without the terminal
-- 🔜 Mac App Store distribution - $14.99 one-time, auto-updates
-- 🔦 Team tier - central drive config, shared encryption keys,
-  audit logging ($49/seat/year, B2B)
 
 ## Not planned
 
@@ -35,8 +32,7 @@
 - ❌ Linux support (rclone already works via CLI on Linux)
 - ❌ Android (completely different paradigm)
 - ❌ Drive limits (free is unlimited, forever)
-- ❌ Subscription pricing for the core product (one-time $14.99,
-  like the Mac community expects)
+- ❌ Paid pricing for the core product (it is free, forever)
 
 ## How to influence the roadmap
 

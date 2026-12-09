@@ -1,19 +1,16 @@
 import Foundation
 
 /// The single branding configuration. Every user-visible string, every
-/// system identifier, and every product default that a company needs
-/// to change when rebranding OpenMount lives here.
-///
-/// **To rebrand**: change this one file and rebuild. Runtime strings,
-/// mount identities, tunable defaults, and (via `scripts/brand.py` at
-/// build time) the app bundle's name and identifiers all follow. See
-/// REBRANDING.md for the complete fork checklist (packaging, CI
-/// secrets, icons, docs, and the deliberately-fixed module name).
+/// system identifier, and every product default lives here, so a fork
+/// can rebrand by changing this one file and rebuilding. Runtime
+/// strings, mount identities, tunable defaults, and (via
+/// `scripts/brand.py` at build time) the app bundle's name and
+/// identifiers all follow.
 ///
 /// The defaults below are the OpenMount identity (MIT licensed, free
-/// forever). A commercial fork changes these values and is entirely
-/// their own product - subject to the MIT license terms (the original
-/// copyright notice must be retained in the fork's distribution).
+/// forever). A fork may change these values and ship its own product,
+/// subject to the MIT license terms (the original copyright notice
+/// must be retained in the fork's distribution).
 ///
 /// This file is machine-parsed by `scripts/brand.py`, which reads the
 /// `static let <name> = <literal>` declarations to stamp Info.plist at
