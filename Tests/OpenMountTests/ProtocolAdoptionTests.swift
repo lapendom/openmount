@@ -8,7 +8,8 @@ import Foundation
 /// Proves the ServiceProtocols contracts are usable, not decorative:
 /// a view generic over the abstraction, existential references, and
 /// the concrete services flowing through both. If the contract stops
-/// working against real instances, this suite fails first.
+/// working against real instances, this suite fails first. The recipe
+/// is the one FORKING.md documents for forks.
 @MainActor
 struct ProtocolAdoptionTests {
 

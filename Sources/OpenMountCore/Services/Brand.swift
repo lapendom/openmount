@@ -5,7 +5,8 @@ import Foundation
 /// can rebrand by changing this one file and rebuilding. Runtime
 /// strings, mount identities, tunable defaults, and (via
 /// `scripts/brand.py` at build time) the app bundle's name and
-/// identifiers all follow.
+/// identifiers all follow. See FORKING.md for the complete fork
+/// checklist.
 ///
 /// The defaults below are the OpenMount identity (MIT licensed, free
 /// forever). A fork may change these values and ship its own product,

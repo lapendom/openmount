@@ -96,6 +96,9 @@ tool on macOS. If it saves you time:
 OpenMount is community-driven. Feature requests and code
 contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
+Building your own product from this code? See
+[FORKING.md](FORKING.md).
+
 ## Requirements
 
 - macOS 13+ (Ventura or later)

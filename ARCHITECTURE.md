@@ -132,7 +132,8 @@ No user-visible literal, system identifier, or product default is
 hardcoded where a brand constant exists: the app name, bundle
 identity, NFS server name, App Support directory, log subsystem,
 rclone download URL, and the ten performance defaults all live in
-`Sources/OpenMountCore/Services/Brand.swift`.
+`Sources/OpenMountCore/Services/Brand.swift`. See `FORKING.md` for
+the fork guide.
 
 `scripts/brand.py` parses that file at build time and stamps the app
 bundle's Info.plist (name, executable, identifier), so a fork changes
