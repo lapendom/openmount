@@ -1,6 +1,6 @@
 # OpenMount Roadmap
 
-## Shipped (v0.4.0, December 2026)
+## Shipped (v0.4.1, December 2026)
 
 - ✅ NFS engine: kext-less, branded `OpenMount:` server name
 - ✅ FUSE engine: opt-in for macFUSE/FUSE-T users
@@ -11,6 +11,10 @@
 - ✅ Multi-account per provider
 - ✅ Edit Drive wizard
 - ✅ Pending-upload counts on mounted rows
+- ✅ Staged mount progress: an elapsed timer on the mounting row plus
+  a 180 s wait ceiling, so writeback-queue recovery reads as progress
+  instead of timing out (issue #10)
+- ✅ Row density pass: metadata merged, spacing tightened (issue #10)
 - ✅ Security hardening: credentials off the command line, extra-argument
   denylist, corrupt-config protection
 - ✅ First app icon + the Brand.swift single-file rebranding surface
@@ -31,19 +35,18 @@
 From real-world heavy usage (issue #10, by the contributor whose
 folder-refresh action shipped in #15):
 
-- 🔜 Staged mount progress + a raised wait ceiling - rclone can spend
-  ~40 s recovering a large writeback queue before the mount appears;
-  surface the stages (connecting / recovering uploads / waiting for
-  macOS) instead of hitting the 30 s timeout
 - 🔜 Writeback queue view - the drive row already shows pending
   upload counts; a tools view lists queued files, retry state, and
   failure reasons, with the drain-before-eject check
 - 🔜 (optional) Batch upload comparison - spot missing files and
   size mismatches between a local and a remote folder
+- 🔜 Finder "Refresh with OpenMount" context menu - the app-side
+  observer (distributed notifications) is in place; the sandboxed
+  FinderSync extension that posts the requests is the remaining piece
 
-Already shipped from the same list: safe unmount with drain (#14),
-pending-upload counts on rows (#20), Edit Drive in place, and
-per-folder refresh (#15).
+Already shipped from the same list: safe unmount with drain, pending
+upload counts, row density, Edit Drive in place, per-folder refresh
+(#15), and the staged mount timer with the 180 s ceiling.
 
 ## Not planned
 
