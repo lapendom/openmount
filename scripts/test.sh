@@ -13,6 +13,9 @@ rm -f "$OUT"/coverage-*.profraw "$OUT"/coverage.profdata "$OUT"/coverage.lcov
 
 CORE_SOURCES=(
     Sources/OpenMountCore/Utilities.swift
+    Sources/OpenMountCore/Models/MountBackend.swift
+    Sources/OpenMountCore/Models/VFSSettings.swift
+    Sources/OpenMountCore/Models/CloudDrive.swift
     Sources/OpenMountCore/Models/MountConfig.swift
     Sources/OpenMountCore/Models/ProviderCatalog.swift
     Sources/OpenMountCore/Models/MountState.swift
@@ -38,6 +41,7 @@ CORE_SOURCES=(
 )
 
 TEST_SOURCES=(
+    Tests/OpenMountTests/MountEngineTests.swift
     Tests/OpenMountTests/CommandBuilderTests.swift
     Tests/OpenMountTests/ParsingTests.swift
     Tests/OpenMountTests/ConfigStoreTests.swift
