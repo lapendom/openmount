@@ -43,8 +43,8 @@ test-coverage:
 	    -instr-profile=build/tests/coverage.profdata Sources/OpenMountCore
 
 # Assemble the .app bundle (LSUIElement menu bar app) with an ad-hoc
-# signature. For distribution: codesign with "Developer ID Application:"
-# plus notarization (see README).
+# signature. Ad-hoc is the permanent stance; signed releases are a
+# fork capability (see .github/workflows/release.yml).
 app: build
 	@mkdir -p "$(BUNDLE)/Contents/MacOS"
 	@mkdir -p "$(BUNDLE)/Contents/Resources"

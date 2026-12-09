@@ -20,12 +20,6 @@
   Developer Program, so it ships only from a fork whose operator
   brings their own Developer ID.
 
-## Planned
-
-- 🔜 Offline sync - files available without internet, edits sync
-  on reconnect (Mountain Duck charges $49 for this alone)
-- 🔜 One-click encryption wizard - rclone crypt without the terminal
-
 ## Not planned
 
 - ❌ Windows support (macOS only, on purpose)

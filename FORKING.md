@@ -168,10 +168,8 @@ needed beyond the property type.
 - **The rclone download server** is `Brand.rcloneDownloadURL`.
 - **Update channel**: there is no in-app self-update; distribution is
   Homebrew cask + GitHub Releases. A fork sets up its own tap and
-  release pipeline (`.github/workflows/release.yml` needs your Apple
-  developer-ID signing certificate and App Store Connect API key as
-  repository secrets - see the workflow file for the exact variable
-  names).
+  release pipeline (`.github/workflows/release.yml` documents the
+  signing secrets a fork can configure for signed releases).
 - **Telemetry**: there is none. The only outbound traffic is rclone
   downloads, provider identity lookups after sign-in, and rclone's own
   OAuth. Adding telemetry is your fork's decision (and your disclosure
@@ -197,8 +195,9 @@ changes in THIS repo):
 Beyond Brand.swift and the tests, budget an hour for:
 
 - [ ] `Packaging/Info.plist` template defaults and
-      `Packaging/entitlements.plist` (sandbox is OFF for the main app;
-      App Store distribution requires turning it on).
+      `Packaging/entitlements.plist` (sandbox is OFF for the main app
+      because it spawns rclone subprocesses and manages mounts; turn
+      it on only if your distribution channel requires it).
 - [ ] `.github/workflows/release.yml` - artifact names, release title,
       signing secrets, and your runner setup.
 - [ ] `.github/FUNDING.yml` - remove or point to your sponsors.

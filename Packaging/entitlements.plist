@@ -4,8 +4,8 @@
 <dict>
 	<!-- App Sandbox is deliberately OFF: OpenMount must spawn rclone
 	     subprocesses, write to ~/Library, and mount volumes in /Volumes.
-	     Distribute outside the Mac App Store (developer ID + notarization
-	     for releases, ad-hoc for local builds). -->
+	     Releases are ad-hoc signed (the permanent stance; signing is a
+	     fork capability, see .github/workflows/release.yml). -->
 	<key>com.apple.security.app-sandbox</key>
 	<false/>
 </dict>
