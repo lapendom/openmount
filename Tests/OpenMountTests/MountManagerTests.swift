@@ -647,6 +647,10 @@ struct MountManagerTests {
                 "mount": mountTableScript(root: fx.root, entries: [("mounted-killed", normalized(drive.mountPath))]),
             ]
         )
+        // Short timeout: the test exercises the timeout-rollback path,
+        // not the 180 s production ceiling. Without this the suite
+        // burns 3 minutes on this test alone.
+        manager.mountWaitTimeout = 2
         await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
         store.upsert(drive)
 

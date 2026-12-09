@@ -56,6 +56,11 @@ final class MountManager: ObservableObject {
     /// by the drain loop, cleared when that drain ends.
     private(set) var uploadDrainSkips: Set<UUID> = []
     private var healthCheckInFlight = false
+    /// The mount wait ceiling, overridable for tests. Production uses
+    /// Brand.defaultMountWaitSeconds (180 s); tests that exercise the
+    /// timeout-rollback path pass 2 s so the suite does not burn the
+    /// full 3 minutes waiting for a deliberate hang.
+    var mountWaitTimeout: TimeInterval = TimeInterval(Brand.defaultMountWaitSeconds)
     /// The server name for NFS mount specs: "OpenMount" when the hosts
     /// alias is (or becomes) available, "localhost" otherwise. Resolved
     /// once per app session - the alias ensure shows at most one admin
@@ -98,6 +103,7 @@ final class MountManager: ObservableObject {
         self.rclone = rclone
         self.dependencies = dependencies
         self.rcClientFactory = rcClientFactory
+        observeFinderSyncRefresh()
         let logs = store.directory.appendingPathComponent("logs", isDirectory: true)
         try? FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
         try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: logs.path)
@@ -207,7 +213,7 @@ final class MountManager: ObservableObject {
                 $0.isExternal = false
             }
 
-            try await rclone.waitForMount(path: drive.mountPath, process: spawn.process, logFile: logFile, timeout: TimeInterval(Brand.defaultMountWaitSeconds))
+            try await rclone.waitForMount(path: drive.mountPath, process: spawn.process, logFile: logFile, timeout: mountWaitTimeout)
 
             updateRuntime(id) {
                 $0.phase = .mounted
@@ -575,6 +581,34 @@ final class MountManager: ObservableObject {
     /// Reloads a single mounted folder's remote listing via rclone RC
     /// `vfs/refresh`. Path derivation and disk metadata reads run off the
     /// main actor so a stale NFS mount can never block UI responsiveness.
+    /// Observes the FinderSync extension's distributed notification
+    /// ("Refresh with OpenMount" from Finder's right-click menu). The
+    /// extension is sandboxed and cannot call the main app directly;
+    /// DistributedNotificationCenter crosses that boundary.
+    private func observeFinderSyncRefresh() {
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name(rawValue: "org.openmount.app.refreshFolder"),
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let self,
+                  let path = notification.userInfo?["path"] as? String else { return }
+            let folder = URL(fileURLWithPath: path)
+            // Find the drive whose mount path contains this folder.
+            let drive = self.store.drives.first { drive in
+                folder.path.hasPrefix(drive.mountPath)
+            }
+            guard let drive else { return }
+            Task {
+                do {
+                    try await self.refreshFolder(folder, on: drive)
+                } catch {
+                    self.reportRefreshFailure(drive, error)
+                }
+            }
+        }
+    }
+
     func refreshFolder(_ folder: URL, on drive: CloudDrive) async throws {
         guard let client = activeClient(for: drive.id) else {
             throw RcloneError.unexpectedMountState("Eject and remount this drive in \(Brand.appName) to refresh folders.")
