@@ -12,6 +12,8 @@ that actually manages mounts like infrastructure.
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![GitHub Sponsors](https://img.shields.io/badge/Sponsor-%E2%9D%A4-db61a2.svg)](https://github.com/sponsors/sulthonzh)
 
+![The OpenMount menu bar popover: three drives mounted over NFS with live VFS cache usage](docs/screenshots/popover.png)
+
 ## Install
 
 ```bash
