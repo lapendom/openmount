@@ -9,9 +9,7 @@ patch versions.
 
 Do not open a public issue for a security vulnerability.
 
-Email: `security@quadbyte.dev` (the maintainer's private contact; the
-address also appears in the repo's GitHub Security tab once published
-advisories exist).
+Email: `sulthonzh@gmail.com` (the maintainer's personal contact).
 
 Include what you found, how to reproduce it, and any affected versions.
 You will get an acknowledgment within 48 hours, an assessment within a

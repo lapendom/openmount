@@ -193,8 +193,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let model = AppModel.shared
         guard model.store.settings.unmountAllOnQuit else { return .terminateNow }
-        let anyMounted = model.store.drives.contains { model.mounts.phase(for: $0.id) == .mounted }
-        guard anyMounted else { return .terminateNow }
+        let anyActive = model.store.drives.contains {
+            model.mounts.phase(for: $0.id) == .mounted
+                || model.mounts.phase(for: $0.id) == .unmounting
+        }
+        guard anyActive else { return .terminateNow }
         Task {
             await model.mounts.ejectAll(drainDeadline: TimeInterval(Brand.quitDrainDeadlineSeconds))
             sender.reply(toApplicationShouldTerminate: true)

@@ -92,4 +92,10 @@ enum Brand {
 
     /// Upload drain deadline for quit-path unmount (seconds).
     static let quitDrainDeadlineSeconds = 10
+    /// Maximum seconds to wait for the volume to appear after starting
+    /// rclone. 180 (not the old 30): a writeback-queue recovery after an
+    /// interrupted session can take 40+ seconds before the volume even
+    /// starts appearing, and the old 30-second ceiling killed healthy
+    /// recoveries mid-flight (issue #10 item 1).
+    static let defaultMountWaitSeconds = 180
 }

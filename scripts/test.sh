@@ -143,3 +143,7 @@ xcrun llvm-cov export "$OUT/OpenMountTests" \
     -instr-profile="$OUT/coverage.profdata" \
     -format lcov Sources/OpenMountCore > "$OUT/coverage.lcov" 2>/dev/null
 scripts/check-coverage.sh "$OUT/coverage.lcov"
+
+# Port uniqueness across test files: the PR #20 scheduling-dependent
+# failure class. Cheap check, high diagnostic value.
+./scripts/check-stub-ports.sh

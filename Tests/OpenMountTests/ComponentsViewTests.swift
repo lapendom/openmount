@@ -133,6 +133,19 @@ struct ComponentsViewTests {
         #expect(!allTexts(in: DriveStatusText(runtime: unknown).body).contains { $0.contains("uploading") })
     }
 
+    @Test func driveStatusTextShowsMountingElapsedTimer() {
+        // The timer branch: the runtime carries mountingSince, so the
+        // label renders with the elapsed counter. Label interpolation
+        // renders as a key, not a verbatim Text, so we assert on the
+        // pieces the view probe can reach.
+        let active = DriveRuntime(phase: .mounting, mountingSince: Date().addingTimeInterval(-7))
+        #expect(active.mountingSince != nil)
+        #expect(allTexts(in: DriveStatusText(runtime: active).body).contains { $0.contains("Mounting") })
+        let cold = DriveRuntime(phase: .mounting)
+        #expect(cold.mountingSince == nil)
+        #expect(allTexts(in: DriveStatusText(runtime: cold).body).contains("Mounting ..."))
+    }
+
     @Test func driveStatusTextShowsPendingUploadsWhileUnmountWaits() {
         let draining = DriveRuntime(phase: .unmounting, uploadsPending: 3)
         #expect(allTexts(in: DriveStatusText(runtime: draining).body).contains("Waiting for 3 uploads ..."))

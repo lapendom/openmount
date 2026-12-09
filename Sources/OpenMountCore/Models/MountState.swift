@@ -50,6 +50,10 @@ struct DriveRuntime {
     /// Non-fatal problem while mounted (e.g. a busy unmount attempt that
     /// left the drive mounted). Surfaced as a warning line, never a phase
     /// change - the volume is still live.
+    /// When the current mount attempt started; drives the elapsed
+    /// timer on the "Mounting ..." label so a slow recovery (up to 180 s)
+    /// reads as progress, not a hang.
+    var mountingSince: Date?
     var lastError: String?
     /// Tail of the rclone log (populated on failure and on demand).
     var logTail: [String] = []

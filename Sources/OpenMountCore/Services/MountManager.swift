@@ -143,7 +143,7 @@ final class MountManager: ObservableObject {
             return
         }
 
-        updateRuntime(id) { $0.phase = .mounting; $0.logTail = []; $0.lastError = nil }
+        updateRuntime(id) { $0.phase = .mounting; $0.mountingSince = Date(); $0.logTail = []; $0.lastError = nil }
         logBuffers[id] = RingBuffer()
 
         // Only the process spawned by THIS call may be rolled back (or its
@@ -207,11 +207,12 @@ final class MountManager: ObservableObject {
                 $0.isExternal = false
             }
 
-            try await rclone.waitForMount(path: drive.mountPath, process: spawn.process, logFile: logFile, timeout: 30)
+            try await rclone.waitForMount(path: drive.mountPath, process: spawn.process, logFile: logFile, timeout: TimeInterval(Brand.defaultMountWaitSeconds))
 
             updateRuntime(id) {
                 $0.phase = .mounted
                 $0.startedAt = Date()
+                $0.mountingSince = nil
                 $0.rcPort = ports.rcPort
             }
             Log.mount.info("Mounted \(drive.name, privacy: .public) at \(drive.mountPath, privacy: .public) via \(backend.rawValue)")

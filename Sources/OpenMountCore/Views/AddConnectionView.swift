@@ -880,7 +880,7 @@ struct AddConnectionView: View {
                             Text("Read chunk size: \(state.vfs.readChunkSizeMB) MB")
                         }
                         Stepper(value: Binding(
-                            get: { state.vfs.readAheadMB ?? 256 },
+                            get: { state.vfs.readAheadMB ?? 0 },
                             set: { state.vfs.readAheadMB = $0 }
                         ), in: 0...1024, step: 32) {
                             Text("Read ahead: \(state.vfs.readAheadMB ?? 0) MB (full mode)")
