@@ -51,10 +51,12 @@ one-line `static let <name> = "<value>"` declarations, because
 
 ## What deliberately does NOT follow Brand.swift
 
-- **The Swift module name (`OpenMount`) and type names**
-  (`OpenMountApp`, `MountManager`, ...). They are internal identifiers;
+- **The Swift module name (`OpenMount`), type names, and the build
+  artifact name (`build/release/OpenMount`). They are internal identifiers;
   renaming them cascades through ~35 test files' imports and the build
-  scripts for zero user-visible gain. Rename only if you have a reason.
+  scripts for zero user-visible gain. The bundle executable IS branded -
+  the Makefile copies the artifact to `$(APP_NAME)` and stamps
+  `CFBundleExecutable` to match. Rename only if you have a reason.
 - **The FSKit extension** (`Sources/OpenMountFS/`, `scripts/build-fskit.sh`,
   `Packaging/fskit/Info.plist`). It is an experimental, separately
   compiled module with its own constants (`openmount.fs`, personality

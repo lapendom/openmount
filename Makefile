@@ -7,13 +7,14 @@
 
 # Single source of truth: the app name is Brand.swift's appName (read
 # at build time by scripts/brand.py). The bundle name, the executable
-# name, and the stamped Info.plist identity all follow it.
+# name, and the stamped Info.plist identity all follow it. The build
+# artifact keeps a fixed internal name (like the Swift module name).
 APP_NAME := $(shell python3 scripts/brand.py value appName)
 ifeq ($(strip $(APP_NAME)),)
 $(error brand.py failed to read appName - check python3 and Sources/OpenMountCore/Services/Brand.swift)
 endif
 BUNDLE := $(APP_NAME).app
-BINARY := build/release/$(APP_NAME)
+BINARY := build/release/OpenMount
 
 .PHONY: build test app install run clean
 
