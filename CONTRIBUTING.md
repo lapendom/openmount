@@ -29,6 +29,23 @@ by community demand (issue reactions and comments).
 5. Add tests for your changes (the 100% gate requires it)
 6. Push and open a PR
 
+### How your contribution is credited
+
+Your work stays yours. When your PR merges:
+
+- Your commits land in main **as you wrote them**. Contributor PRs
+  are merge-committed or rebase-merged - never bare-squashed.
+- If a squash is genuinely unavoidable, every commit you authored
+  gets a `Co-authored-by:` trailer in the GitHub-linked form, so your
+  profile and the contributors list show your work.
+- After every merge we run `scripts/attribution-audit.sh` to verify
+  no contributor's authorship was lost.
+
+One tip so GitHub shows your work on your profile: commit with an
+email linked to your GitHub account (or add your local email under
+GitHub Settings > Emails). Commits authored with unlinked addresses
+never appear on the contribution graph.
+
 **PR guidelines**:
 - One topic per PR (don't mix a feature and a refactor)
 - Every changed line traces to the PR's purpose

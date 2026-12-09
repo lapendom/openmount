@@ -99,6 +99,17 @@ contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 Building your own product from this code? See
 [FORKING.md](FORKING.md).
 
+## Contributors
+
+Thanks to everyone who has built OpenMount:
+
+- **Ni Lanpeng** ([@lapendom](https://github.com/lapendom)) - the
+  per-folder VFS/refresh context action (PR #15)
+- [@renovate](https://github.com/apps/renovate) - dependency updates
+
+Contributions merge with authorship preserved - see
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Requirements
 
 - macOS 13+ (Ventura or later)
