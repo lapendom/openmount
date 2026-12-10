@@ -255,7 +255,8 @@ struct AddConnectionViewTests {
         let store = ConfigStore(directory: fx.root)
         let rclone = RcloneService(
             configURL: fx.root.appendingPathComponent("rclone.conf"),
-            binaries: table
+            binaries: table,
+            configWriter: fx.writeFakeConfiguration
         )
         // The wizard never downloads, but the session is stubbed anyway
         // so no test traffic can ever reach the live internet.
