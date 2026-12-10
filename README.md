@@ -106,7 +106,8 @@ Building your own product from this code? See
 Thanks to everyone who has built OpenMount:
 
 - **Ni Lanpeng** ([@lapendom](https://github.com/lapendom)) - the
-  per-folder VFS/refresh context action (PR #15)
+  per-folder VFS/refresh context action (PR #15), the usage report
+  that became the roadmap, and the app icon (issue #10)
 - [@renovate](https://github.com/apps/renovate) - dependency updates
 
 Contributions merge with authorship preserved - see
