@@ -331,9 +331,7 @@ struct DriveRow: View {
             }
             .disabled(runtime.phase == .mounted || runtime.phase.isBusy)
         }
-        .sheet(isPresented: $showLog) {
-            LogSheet(drive: drive, runtime: runtime, mounts: mounts)
-        }
+        .sheet(isPresented: $showLog, content: makeErrorLogSheet)
         .alert("Remove \(drive.name)?", isPresented: $confirmRemoval) {
             Button("Remove", role: .destructive) {
                 Task {
@@ -357,6 +355,10 @@ struct DriveRow: View {
                 Text("Only this drive is removed; the account's sign-in is kept because \(others.count) other drive\(others.count == 1 ? "" : "s") still use\(others.count == 1 ? "s" : "") it. Files already uploaded to the cloud are untouched.")
             }
         }
+    }
+
+    func makeErrorLogSheet() -> LogSheet {
+        LogSheet(drive: drive, runtime: runtime, mounts: mounts)
     }
 
     private func chooseFolderToRefresh() {

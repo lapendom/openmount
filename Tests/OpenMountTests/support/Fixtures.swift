@@ -27,6 +27,23 @@ struct Fixtures {
 
     var configStore: URL { root }
 
+    /// Routes configuration requests through the existing fake rclone scripts.
+    /// Only synthetic test values are passed as arguments here.
+    @MainActor
+    func writeFakeConfiguration(_ binary: URL, _ config: URL, _ request: RcloneConfigRequest) async throws {
+        var arguments = ["--config", config.path, "config", request.type == nil ? "update" : "create", request.name]
+        if let type = request.type { arguments.append(type) }
+        arguments.append("--non-interactive")
+        if request.opt.obscure { arguments.append("--obscure") }
+        for (key, value) in request.parameters.sorted(by: { $0.key < $1.key }) {
+            arguments.append(contentsOf: [key, value])
+        }
+        let result = try await Shell.run(binary, arguments, timeout: 30)
+        guard result.succeeded else {
+            throw RcloneError.configWriteFailed(remote: request.name, output: result.stderr)
+        }
+    }
+
     /// Directory of fake executables for SystemBinaries injection. Each
     /// script is written under root/fake-bin/ with mode 755.
     @discardableResult

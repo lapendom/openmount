@@ -45,7 +45,12 @@ enum RcloneError: LocalizedError {
         case .configWriteFailed(let remote, let output):
             return "Could not save the rclone remote \(remote): \(RcloneError.tail(of: output))"
         case .connectionFailed(_, let output):
-            return "Connection test failed: \(RcloneError.tail(of: output))"
+            let failure = RcloneService.failureSummary(fromLog: output, lines: 2)
+            let fallback = output.split(whereSeparator: \.isNewline).map(String.init).last {
+                LogRedaction.isSafe(line: $0) && !$0.contains("NOTICE:")
+            }
+            let detail = failure.isEmpty ? (fallback ?? "rclone exited without an error message.") : failure
+            return "Connection test failed: \(detail)"
         case .mountProcessDied(let output):
             let tail = RcloneError.tail(of: output, lines: 2)
             return tail.isEmpty
@@ -97,13 +102,22 @@ struct RcloneRCClient {
         as type: D.Type,
         timeout: TimeInterval = 4
     ) async throws -> D {
+        try await post(endpoint, requestBody: JSONEncoder().encode(body), as: type, timeout: timeout)
+    }
+
+    func post<D: Decodable>(
+        _ endpoint: String,
+        requestBody: Data,
+        as type: D.Type,
+        timeout: TimeInterval = 4
+    ) async throws -> D {
         var request = URLRequest(url: baseURL.appendingPathComponent(endpoint))
         request.httpMethod = "POST"
         request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let raw = "\(credentials.user):\(credentials.password)".data(using: .utf8) ?? Data()
         request.setValue("Basic \(raw.base64EncodedString())", forHTTPHeaderField: "Authorization")
-        request.httpBody = try JSONEncoder().encode(body)
+        request.httpBody = requestBody
 
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
@@ -199,6 +213,27 @@ struct AccountIdentity: Equatable {
 
 // MARK: - RcloneService
 
+struct RcloneConfigRequest: Encodable {
+    struct Options: Encodable {
+        let obscure: Bool
+        let nonInteractive: Bool
+        let noOutput: Bool
+
+        init(obscure: Bool) {
+            self.obscure = obscure
+            self.nonInteractive = true
+            self.noOutput = true
+        }
+    }
+
+    let name: String
+    let type: String?
+    let parameters: [String: String]
+    let opt: Options
+
+    var endpoint: String { type == nil ? "config/update" : "config/create" }
+}
+
 /// Owns everything rclone: binary resolution, the app's own rclone config
 /// file, remote CRUD, mount command construction, mount/unmount process
 /// lifecycle, and mount-table parsing.
@@ -214,10 +249,21 @@ final class RcloneService: ObservableObject {
 
     /// System binary paths (injectable for tests; see SystemBinaries).
     let binaries: SystemBinaries
+    typealias ConfigWriter = @MainActor (URL, URL, RcloneConfigRequest) async throws -> Void
+    private let configWriter: ConfigWriter
+    private var configurationTask: Task<Void, Error>?
 
-    init(configURL: URL? = nil, binaries: SystemBinaries = .live) {
+    init(
+        configURL: URL? = nil, binaries: SystemBinaries = .live,
+        configWriter: ConfigWriter? = nil, configurationSession: URLSession? = nil
+    ) {
         self.configURL = configURL ?? ConfigStore.defaultDirectory().appendingPathComponent("rclone.conf")
         self.binaries = binaries
+        self.configWriter = configWriter ?? { binary, configURL, request in
+            try await Self.writeConfiguration(
+                binary: binary, configURL: configURL, request: request, session: configurationSession
+            )
+        }
         ensureConfigFile()
     }
 
@@ -258,60 +304,85 @@ final class RcloneService: ObservableObject {
 
     // MARK: Remote CRUD (non-interactive, isolated to our config file)
 
-    /// Creates a remote section. `parameters` are raw key/value pairs; rclone
-    /// auto-obscures password-typed fields (`--obscure` forces it).
-        /// Creates a remote section. Sensitive values (tokens, passwords,
-    /// keys) are passed via environment variables, NEVER as command-line
-    /// arguments (argv is world-readable via ps; the app's own RC
-    /// credentials already follow this rule). rclone reads KEY from
-    /// the environment when the value is set to `\${env:KEY}`.
     func configCreate(name: String, type: String, parameters: [String: String], obscure: Bool = false) async throws {
-        var args = ["--config", configURL.path, "config", "create", name, type, "--non-interactive"]
-        if obscure { args.append("--obscure") }
-        // Build environment: each parameter value goes into the env
-        // (prefixed to avoid collisions), and the argv carries the
-        // reference `KEY \${env:KEY}` instead of the value.
-        var env: [String: String] = [:]
-        for (key, value) in parameters.sorted(by: { $0.key < $1.key }) {
-            let envVar = "OM_CONFIG_\(key.uppercased().replacingOccurrences(of: "-", with: "_"))"
-            env[envVar] = value
-            args += [key, "$" + "{env:\(envVar)}"]
-        }
-        let outcome = try await Shell.run(binaryURL!.path, args, environment: env, timeout: 60)
-        guard outcome.succeeded else {
-            throw RcloneError.configWriteFailed(remote: name, output: outcome.stderr)
+        let request = RcloneConfigRequest(name: name, type: type, parameters: parameters, opt: .init(obscure: obscure))
+        let binary = try requireBinary()
+        try await serializeConfigurationEdit {
+            try await self.configWriter(binary, self.configURL, request)
         }
     }
-
-    /// Writes a key-value pair to a remote section in rclone.conf.
-    /// Sensitive values never appear in process arguments.
-    
 
     func configDelete(name: String) async throws {
-        let outcome = try await runRclone(["--config", configURL.path, "config", "delete", name], timeout: 30)
-        guard outcome.succeeded else {
-            throw RcloneError.configWriteFailed(remote: name, output: outcome.stderr)
+        try await serializeConfigurationEdit {
+            let outcome = try await self.runRclone(["--config", self.configURL.path, "config", "delete", name], timeout: 30)
+            guard outcome.succeeded else {
+                throw RcloneError.configWriteFailed(remote: name, output: outcome.stderr)
+            }
         }
     }
 
-    /// Updates keys on an existing remote section non-interactively.
-    /// Passing a token stores exactly that token (verified rclone
-    /// semantics), which is how re-authorization refreshes a remote.
-    /// Updates keys on an existing remote. Sensitive values pass via
-    /// environment variables (same rule as configCreate: argv is
-    /// world-readable).
     func configUpdate(name: String, parameters: [String: String]) async throws {
-        var env: [String: String] = [:]
-        var args = ["--config", configURL.path, "config", "update", name, "--non-interactive"]
-        for (key, value) in parameters.sorted(by: { $0.key < $1.key }) {
-            let envVar = "OM_CONFIG_\(key.uppercased().replacingOccurrences(of: "-", with: "_"))"
-            env[envVar] = value
-            args += [key, "$" + "{env:\(envVar)}"]
+        let request = RcloneConfigRequest(name: name, type: nil, parameters: parameters, opt: .init(obscure: false))
+        let binary = try requireBinary()
+        try await serializeConfigurationEdit {
+            try await self.configWriter(binary, self.configURL, request)
         }
-        let outcome = try await Shell.run(binaryURL!.path, args, environment: env, timeout: 60)
-        guard outcome.succeeded else {
-            throw RcloneError.configWriteFailed(remote: name, output: outcome.stderr)
+    }
+
+    private func serializeConfigurationEdit(_ edit: @escaping @MainActor () async throws -> Void) async throws {
+        let previous = configurationTask
+        let task = Task {
+            _ = await previous?.result
+            try await edit()
         }
+        configurationTask = task
+        try await task.value
+    }
+
+    /// Use an authenticated local RC request to keep settings out of argv.
+    private static func writeConfiguration(
+        binary: URL, configURL: URL, request: RcloneConfigRequest, session: URLSession?
+    ) async throws {
+        let credentials = RCCredentials.random()
+        let server = try LiveProcess(
+            program: binary,
+            arguments: ["--config", configURL.path, "rcd", "--rc-addr", "127.0.0.1:0",
+                        "--rc-serve=false", "--rc-web-gui=false", "--rc-no-auth=false",
+                        "--log-level", "NOTICE"],
+            environment: ["RCLONE_RC_USER": credentials.user, "RCLONE_RC_PASS": credentials.password],
+            onLine: { _ in }
+        )
+        defer {
+            server.terminate()
+            Task { _ = await server.exitStatus(timeout: 2) }
+        }
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.connectionProxyDictionary = [:]
+        let clientSession = session ?? URLSession(configuration: configuration)
+        defer { if session == nil { clientSession.finishTasksAndInvalidate() } }
+
+        let deadline = Date().addingTimeInterval(5)
+        while server.isRunning && Date() < deadline {
+            let port = server.stderrString().split(whereSeparator: \.isNewline)
+                .compactMap { parseRCPort(line: String($0)) }.first
+            if let client = RcloneRCClient(port: port, credentials: credentials, session: clientSession) {
+                do {
+                    struct Reply: Decodable {}
+                    let body = try JSONEncoder().encode(request)
+                    _ = try await client.post(request.endpoint, requestBody: body, as: Reply.self, timeout: 60)
+                    return
+                } catch {
+                    throw RcloneError.configWriteFailed(remote: request.name, output: error.localizedDescription)
+                }
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let summary = failureSummary(fromLog: server.stderrString())
+        throw RcloneError.configWriteFailed(
+            remote: request.name,
+            output: summary.isEmpty ? "Could not start rclone's local configuration service." : summary
+        )
     }
 
     func configDump() async throws -> [String: [String: String]] {

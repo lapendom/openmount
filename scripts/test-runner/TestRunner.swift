@@ -23,9 +23,11 @@ struct TestRunner {
                 .terminateCancel
             }
         }
-        NSApplication.shared.delegate = TerminateGuard()
+        let terminateGuard = TerminateGuard()
+        NSApplication.shared.delegate = terminateGuard
 
         let exitCode: CInt = await Testing.__swiftPMEntryPoint()
+        withExtendedLifetime(terminateGuard) {}
         exit(exitCode)
     }
 }
