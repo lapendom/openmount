@@ -1,5 +1,5 @@
 #!/bin/bash
-# Attribution audit: verify every contributor PR's authorship is
+# Attribution audit: verify every completed contributor PR's authorship is
 # represented in main - by their original commits (head reachable),
 # their login in an author email, or a GitHub-linked co-author
 # trailer. Fails (exit 1) if any contributor is missing.
@@ -17,8 +17,16 @@ MAIN=origin/main
 AUTHOR_EMAILS=$(git log "$MAIN" --format='%ae')
 COMMIT_BODIES=$(git log "$MAIN" --format='%B')
 
+PRS=$(gh pr list --state all --limit 200 --json number,state,author --jq '.[] | [.number, .state, .author.login] | @tsv')
 MISSING=0
 while IFS=$'\t' read -r number state author; do
+    # Pending PRs have not landed yet. Keep checking closed PRs because
+    # their contributions may have landed through a superseding PR.
+    case "$state" in
+        MERGED|CLOSED) ;;
+        *) continue ;;
+    esac
+
     # The repo owner's own PRs carry their attribution trivially.
     if [ "$author" = "sulthonzh" ]; then
         continue
@@ -48,7 +56,7 @@ while IFS=$'\t' read -r number state author; do
 
     echo "MISSING PR #$number ($author, $state): no commits, author email, or trailer in main"
     MISSING=$((MISSING + 1))
-done < <(gh pr list --state all --limit 200 --json number,state,author --jq '.[] | [.number, .state, .author.login] | @tsv')
+done <<<"$PRS"
 
 echo "attribution audit: $MISSING contributor PR(s) missing from main"
 if [ "$MISSING" -ne 0 ]; then
