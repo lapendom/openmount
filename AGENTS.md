@@ -23,9 +23,15 @@ The rules, in force since:
 | Squash genuinely required for a contributor PR (broken intermediate commits) | Every commit the contributor authored gets `Co-authored-by: Name <ID+login@users.noreply.github.com>` - the GitHub-linked noreply form. Fetch the ID first: `gh api users/<login> --jq .id`. Local machine emails (`user@MacBook.local`) do NOT credit GitHub profiles. |
 | Landing a contributor's work via a superseding PR (their branch is unusable as-is) | Carry their original commits into the replacement branch, then merge per the rules above. Never close a contributor PR whose content lands without their authorship landing with it. |
 | After ANY merge | Run `scripts/attribution-audit.sh`. It fails if any contributor PR's authorship is missing from main. Fix before anything else ships. |
-| Force-pushing main | Only by explicit owner instruction (deliberate history surgery). Always `--force-with-lease`, verify tree identity before and after, and expect sibling agent sessions to need a fetch + rebase. |
+| Force-pushing main | Blocked by the `main-protection` ruleset (no deletion, no force-push, green `build-and-test` + `attribution-audit` required to merge PRs, branches kept up to date). Only deliberate owner-directed history surgery justifies temporarily disabling the ruleset - and re-enabling it in the same session. Always `--force-with-lease`, verify tree identity before and after, and expect sibling agent sessions to need a fetch + rebase. |
 
 ## 2. Working in the repo
+
+- **main is ruleset-gated**: land every change via branch + PR + green
+  CI + merge (`gh pr merge --merge` or `--rebase`). Direct pushes are
+  declined - the required checks cannot exist for an unpushed commit.
+  The gates are `build-and-test` and `attribution-audit`, and PR
+  branches must be up to date with main before merging.
 
 - Canonical build: `./scripts/build.sh release`. Canonical test gate:
   `./scripts/test.sh` (Swift Testing; 100% line coverage enforced by
