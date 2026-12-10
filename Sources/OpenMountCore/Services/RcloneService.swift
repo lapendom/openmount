@@ -216,8 +216,14 @@ struct AccountIdentity: Equatable {
 struct RcloneConfigRequest: Encodable {
     struct Options: Encodable {
         let obscure: Bool
-        let nonInteractive = true
-        let noOutput = true
+        let nonInteractive: Bool
+        let noOutput: Bool
+
+        init(obscure: Bool) {
+            self.obscure = obscure
+            self.nonInteractive = true
+            self.noOutput = true
+        }
     }
 
     let name: String
@@ -247,10 +253,17 @@ final class RcloneService: ObservableObject {
     private let configWriter: ConfigWriter
     private var configurationTask: Task<Void, Error>?
 
-    init(configURL: URL? = nil, binaries: SystemBinaries = .live, configWriter: ConfigWriter? = nil) {
+    init(
+        configURL: URL? = nil, binaries: SystemBinaries = .live,
+        configWriter: ConfigWriter? = nil, configurationSession: URLSession? = nil
+    ) {
         self.configURL = configURL ?? ConfigStore.defaultDirectory().appendingPathComponent("rclone.conf")
         self.binaries = binaries
-        self.configWriter = configWriter ?? Self.writeConfiguration
+        self.configWriter = configWriter ?? { binary, configURL, request in
+            try await Self.writeConfiguration(
+                binary: binary, configURL: configURL, request: request, session: configurationSession
+            )
+        }
         ensureConfigFile()
     }
 
@@ -327,7 +340,9 @@ final class RcloneService: ObservableObject {
     }
 
     /// Use an authenticated local RC request to keep settings out of argv.
-    private static func writeConfiguration(binary: URL, configURL: URL, request: RcloneConfigRequest) async throws {
+    private static func writeConfiguration(
+        binary: URL, configURL: URL, request: RcloneConfigRequest, session: URLSession?
+    ) async throws {
         let credentials = RCCredentials.random()
         let server = try LiveProcess(
             program: binary,
@@ -344,14 +359,14 @@ final class RcloneService: ObservableObject {
 
         let configuration = URLSessionConfiguration.ephemeral
         configuration.connectionProxyDictionary = [:]
-        let session = URLSession(configuration: configuration)
-        defer { session.finishTasksAndInvalidate() }
+        let clientSession = session ?? URLSession(configuration: configuration)
+        defer { if session == nil { clientSession.finishTasksAndInvalidate() } }
 
         let deadline = Date().addingTimeInterval(5)
         while server.isRunning && Date() < deadline {
             let port = server.stderrString().split(whereSeparator: \.isNewline)
                 .compactMap { parseRCPort(line: String($0)) }.first
-            if let client = RcloneRCClient(port: port, credentials: credentials, session: session) {
+            if let client = RcloneRCClient(port: port, credentials: credentials, session: clientSession) {
                 do {
                     struct Reply: Decodable {}
                     let body = try JSONEncoder().encode(request)

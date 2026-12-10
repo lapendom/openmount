@@ -435,6 +435,74 @@ struct RcloneServiceMoreTests {
     }
 
     @MainActor
+    @Test func configurationWriterUsesAnAuthenticatedJSONRequestAndPropagatesHTTPFailure() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let stubPrefix = "http://127.0.0.1:63942"
+        let config = fx.root.appendingPathComponent("rclone.conf")
+        let binaries = fx.fakeBinaries(["rclone": """
+        #!/bin/bash
+        if [[ "$1" == 'version' ]]; then
+            echo 'rclone v1.76.0'
+            exit 0
+        fi
+        test "$1" = '--config' && test "$2" = "\(config.path)" && test "$3" = 'rcd' || exit 1
+        test -n "$RCLONE_RC_USER" && test -n "$RCLONE_RC_PASS" || exit 1
+        /bin/sleep 0.15
+        printf '%s\n' 'NOTICE: Serving remote control on \(stubPrefix)/' >&2
+        exec /bin/sleep 15
+        """])
+        let session = RecordingURLProtocol.session()
+        defer { session.finishTasksAndInvalidate() }
+        RecordingURLProtocol.setHandler(forPrefix: stubPrefix) { request, data in
+            let object = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+            #expect(request.httpMethod == "POST")
+            #expect(request.value(forHTTPHeaderField: "Authorization")?.hasPrefix("Basic ") == true)
+            #expect(object?["name"] as? String == "isolated")
+            #expect(object?["parameters"] as? [String: String] == ["port": "2222", "user": "fixture"])
+            return request.url?.path == "/config/create" ? (200, "{}") : (422, "{}")
+        }
+        defer { RecordingURLProtocol.removeHandler(forPrefix: stubPrefix) }
+
+        let service = RcloneService(configURL: config, binaries: binaries, configurationSession: session)
+        await service.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
+        let parameters = ["port": "2222", "user": "fixture"]
+        try await service.configCreate(name: "isolated", type: "sftp", parameters: parameters, obscure: true)
+
+        do {
+            try await service.configUpdate(name: "isolated", parameters: parameters)
+            Issue.record("Expected an HTTP failure from config/update")
+        } catch {
+            #expect(error.localizedDescription.contains("HTTP 422 for config/update"))
+        }
+    }
+
+    @MainActor
+    @Test func configurationWriterReportsAnEarlyProcessExit() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let binaries = fx.fakeBinaries(["rclone": """
+        #!/bin/bash
+        if [[ "$1" == 'version' ]]; then
+            echo 'rclone v1.76.0'
+            exit 0
+        fi
+        echo 'CRITICAL: fixture cannot start' >&2
+        /bin/sleep 0.15
+        exit 2
+        """])
+        let binary = fx.root.appendingPathComponent("fake-bin/rclone")
+        let service = RcloneService(configURL: fx.root.appendingPathComponent("rclone.conf"), binaries: binaries)
+        await service.updateBinary(binary)
+        do {
+            try await service.configCreate(name: "isolated", type: "sftp", parameters: [:])
+            Issue.record("Expected startup failure")
+        } catch {
+            #expect(error.localizedDescription.contains("fixture cannot start"))
+        }
+    }
+
+    @MainActor
     @Test func configCreateBuildsSortedArgumentsAndSucceeds() async throws {
         let fx = Fixtures()
         defer { fx.cleanup() }

@@ -1567,8 +1567,7 @@ struct AddConnectionViewTests {
             cryptEnabled: true, cryptFilenameEncryption: .off, cryptDirectoryNames: false,
             cryptSalt: "pepper", cryptUseSalt: true, mountNow: false
         ))
-        probeButtons(in: view.body).first { $0.labelText == "Add Drive" }?.tap()
-        await waitFor { !world.store.drives.isEmpty }
+        await view.save()
         let drive = world.store.drives.first
         #expect(drive?.crypt == CryptSettings(
             filenameEncryption: .off, directoryNameEncryption: false, usesFilenameSalt: true

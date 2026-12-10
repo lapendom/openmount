@@ -1146,7 +1146,7 @@ struct AddConnectionView: View {
         return overlayName
     }
 
-    private func save() async {
+    func save() async {
         working = true
         defer { working = false }
         do {

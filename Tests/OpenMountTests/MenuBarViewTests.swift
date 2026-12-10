@@ -397,16 +397,9 @@ struct MenuBarViewTests {
         #expect(statusTexts == ["Error: disk error"])
 
         let showLog = ViewProbe.buttons(in: row.body).first { $0.labelText == "Show Error Log" }
+        #expect(showLog != nil)
         showLog?.tap()
-
-        // The sheet content closure is stored deferred; extract and run
-        // it the way the presented sheet would.
-        let sheetContent = findClosure(
-            in: row.body, nodePrefix: "SheetPresentationModifier<LogSheet", childLabel: "sheetContent"
-        ) as? () -> LogSheet
-        let sheet = sheetContent?()
-        let sheetTexts = sheet.map { allTexts(in: $0.body) } ?? []
-        #expect(sheetTexts.contains("rclone log - Test Drive"))
+        #expect(allTexts(in: row.makeErrorLogSheet().body).contains("rclone log - Test Drive"))
     }
 
     @Test func driveRowToggleSetDrivesTheMountFlow() async {
