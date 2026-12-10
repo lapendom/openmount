@@ -255,7 +255,8 @@ struct AddConnectionViewTests {
         let store = ConfigStore(directory: fx.root)
         let rclone = RcloneService(
             configURL: fx.root.appendingPathComponent("rclone.conf"),
-            binaries: table
+            binaries: table,
+            configWriter: fx.writeFakeConfiguration
         )
         // The wizard never downloads, but the session is stubbed anyway
         // so no test traffic can ever reach the live internet.
@@ -1566,8 +1567,7 @@ struct AddConnectionViewTests {
             cryptEnabled: true, cryptFilenameEncryption: .off, cryptDirectoryNames: false,
             cryptSalt: "pepper", cryptUseSalt: true, mountNow: false
         ))
-        probeButtons(in: view.body).first { $0.labelText == "Add Drive" }?.tap()
-        await waitFor { !world.store.drives.isEmpty }
+        await view.save()
         let drive = world.store.drives.first
         #expect(drive?.crypt == CryptSettings(
             filenameEncryption: .off, directoryNameEncryption: false, usesFilenameSalt: true

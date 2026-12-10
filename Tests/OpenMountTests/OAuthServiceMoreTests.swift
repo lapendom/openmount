@@ -232,6 +232,8 @@ struct OAuthServiceMoreTests {
         #expect(AccountIdentityResolver.microsoftEmail(fromAccessToken: "hdr.!!!not-base64!!!.sig") == nil)
         #expect(AccountIdentityResolver.microsoftEmail(fromAccessToken: "hdr..sig") == nil)
         #expect(AccountIdentityResolver.microsoftEmail(fromAccessToken: "only-two.parts") == nil)
+        let payloadWithoutIdentity = Data(#"{"preferred_username":"","email":null}"#.utf8).base64EncodedString()
+        #expect(AccountIdentityResolver.microsoftEmail(fromAccessToken: "hdr.\(payloadWithoutIdentity).sig") == nil)
     }
 
     @MainActor

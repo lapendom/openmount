@@ -327,6 +327,7 @@ struct AddConnectionView: View {
                 Button("Back") {
                     state.step = WizardState.Step(rawValue: state.step.rawValue - 1) ?? .provider
                 }
+                .disabled(working)
             }
             Spacer()
             if working {
@@ -1003,17 +1004,24 @@ struct AddConnectionView: View {
                     }
                     .disabled(working)
                     switch testState {
-                    case .notRun: EmptyView()
+                    case .notRun, .failed: EmptyView()
                     case .running: ProgressView().controlSize(.small)
                     case .passed:
                         Label("Connected", systemImage: "checkmark.circle.fill")
                             .foregroundColor(.green)
-                    case .failed(let message):
-                        Label(message, systemImage: "xmark.circle.fill")
-                            .foregroundColor(.red)
-                            .lineLimit(2)
                     }
                     Spacer()
+                }
+
+                if case .failed(let message) = testState {
+                    ViewThatFits(in: .vertical) {
+                        connectionError(message)
+                        ScrollView {
+                            connectionError(message)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    .frame(maxHeight: 96, alignment: .topLeading)
                 }
 
                 Text("Testing signs in, lists the root folder, and (for OAuth) refreshes the token - it verifies everything end to end before the drive is saved.")
@@ -1061,14 +1069,26 @@ struct AddConnectionView: View {
         .font(.callout)
     }
 
+    private func connectionError(_ message: String) -> some View {
+        Label(message, systemImage: "xmark.circle.fill")
+            .foregroundColor(.red)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+    }
+
     // MARK: Actions
 
     private func runTest() async {
+        guard !working, !cancelled else { return }
         testState = .running
         working = true
-        defer { working = false }
+        defer {
+            working = false
+            if cancelled { Task { await cleanupOnCancel() } }
+        }
         do {
             let remoteName = try await ensureRemoteCreated()
+            guard !cancelled else { return }
             // D9: with encryption enabled, test through the overlay the
             // drive will actually mount - a wrong password shows up
             // here instead of as a broken drive after save.
@@ -1079,6 +1099,7 @@ struct AddConnectionView: View {
             } else {
                 testRemote = remoteName + ":" + (sanitizedWizardRemotePath ?? "")
             }
+            guard !cancelled else { return }
             try await rclone.testConnection(remote: testRemote)
             testState = .passed
         } catch {
@@ -1125,7 +1146,7 @@ struct AddConnectionView: View {
         return overlayName
     }
 
-    private func save() async {
+    func save() async {
         working = true
         defer { working = false }
         do {

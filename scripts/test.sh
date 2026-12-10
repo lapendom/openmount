@@ -108,32 +108,54 @@ swiftc \
 
 # Core + tests compile into ONE module, so internal (non-public) APIs are
 # directly testable - no @testable import required.
-# Watchdog: a wedged test (headless AppKit menu tracking once froze the
-# main actor) becomes a hard failure instead of an infinite CI hang.
+# Run AppKit-heavy suites in separate processes. The controllers can
+# start an AppKit event loop while the rest of the suite is still active.
+# Every group uses the same coverage-instrumented binary.
 WATCHDOG_TIMEOUT="${OM_TEST_TIMEOUT:-300}"
-# Path only: the file must NOT exist until the watchdog fires (mktemp
-# would pre-create it and the existence check would always pass).
-WATCHDOG_FLAG="$OUT/watchdog.fired"
-rm -f "$WATCHDOG_FLAG"
-LLVM_PROFILE_FILE="$OUT/coverage-%p.profraw" "$OUT/OpenMountTests" &
-TEST_PID=$!
-( sleep "$WATCHDOG_TIMEOUT" && touch "$WATCHDOG_FLAG" && kill -TERM "$TEST_PID" 2>/dev/null ) &
-WATCHDOG_PID=$!
-wait "$TEST_PID"
-TEST_EXIT=$?
-echo "test-binary exit code: $TEST_EXIT"
-kill "$WATCHDOG_PID" 2>/dev/null
-# The reaped watchdog returns 143 (SIGTERM'd); under set -e that must
-# not kill the script after the tests already passed.
-wait "$WATCHDOG_PID" 2>/dev/null || true
-if [ -e "$WATCHDOG_FLAG" ]; then
-    echo "test.sh: FAIL - the test binary was killed by the ${WATCHDOG_TIMEOUT}s watchdog (wedged test)" >&2
-    rm -f "$WATCHDOG_FLAG"
+TEST_BINARY="$OUT/OpenMountTests"
+
+run_test_group() {
+    local group="$1"
+    shift
+    local log="$OUT/test-$group.log"
+    local watchdog_flag="$OUT/watchdog-$group.fired"
+    local test_exit=0
+    rm -f "$watchdog_flag"
+    printf 'Running test group: %s\n' "$group"
+
+    LLVM_PROFILE_FILE="$OUT/coverage-%p.profraw" "$TEST_BINARY" "$@" > "$log" 2>&1 &
+    local test_pid=$!
+    ( sleep "$WATCHDOG_TIMEOUT" && touch "$watchdog_flag" && kill -TERM "$test_pid" 2>/dev/null ) &
+    local watchdog_pid=$!
+    wait "$test_pid" || test_exit=$?
+    kill "$watchdog_pid" 2>/dev/null || true
+    wait "$watchdog_pid" 2>/dev/null || true
+    cat "$log"
+
+    if [ -e "$watchdog_flag" ]; then
+        echo "test.sh: FAIL - $group did not finish within $WATCHDOG_TIMEOUT seconds" >&2
+        return 1
+    fi
+    if [ "$test_exit" -ne 0 ]; then
+        return "$test_exit"
+    fi
+    if ! grep -Eq 'Test run with [0-9]+ tests? .*passed after' "$log"; then
+        echo "test.sh: FAIL - $group exited before Swift Testing completed" >&2
+        return 1
+    fi
+}
+
+view_suites='AddConnectionViewTests|ComponentsViewTests|MenuBarViewTests|OnboardingViewTests|SettingsViewTests'
+appkit_suites='MenuBarControllerTests|ExclusionChallengeTests'
+expected=$("$TEST_BINARY" --list-tests | wc -l)
+run_test_group views --filter "$view_suites"
+run_test_group appkit --filter "$appkit_suites"
+run_test_group core --skip "$view_suites|$appkit_suites"
+completed=$(awk '/Test run with [0-9]+ tests? .*passed after/ {n += $5} END {print n+0}' \
+    "$OUT/test-views.log" "$OUT/test-appkit.log" "$OUT/test-core.log")
+if [ "$completed" -ne "$expected" ]; then
+    echo "test.sh: FAIL - completed $completed of $expected tests" >&2
     exit 1
-fi
-rm -f "$WATCHDOG_FLAG"
-if [ "$TEST_EXIT" -ne 0 ]; then
-    exit "$TEST_EXIT"
 fi
 
 # Coverage: merge profile data, export lcov, run the ratcheting gate.

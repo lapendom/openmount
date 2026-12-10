@@ -68,7 +68,8 @@ struct RcloneServiceMoreTests {
         }
         let service = RcloneService(
             configURL: fx.root.appendingPathComponent("rclone.conf"),
-            binaries: binaries
+            binaries: binaries,
+            configWriter: fx.writeFakeConfiguration
         )
         return (service, rcloneURL)
     }
@@ -415,6 +416,92 @@ struct RcloneServiceMoreTests {
 
     // MARK: - Remote CRUD (real fake-rclone processes)
 
+    @Test func configurationRequestPreservesParameterValues() throws {
+        let parameters = ["host": "127.0.0.1", "port": "2222", "pass": "a b=\"c", "key_file": "/tmp/with spaces"]
+        let create = RcloneConfigRequest(name: "test", type: "sftp", parameters: parameters, opt: .init(obscure: true))
+        let encode = try JSONEncoder().encode(create)
+        let json = try #require(JSONSerialization.jsonObject(with: encode) as? [String: Any])
+        #expect(create.endpoint == "config/create")
+        #expect(json["name"] as? String == "test")
+        #expect(json["type"] as? String == "sftp")
+        #expect(json["parameters"] as? [String: String] == parameters)
+        #expect(json["opt"] as? [String: Bool] == ["obscure": true, "nonInteractive": true, "noOutput": true])
+
+        let update = RcloneConfigRequest(name: "test", type: nil, parameters: parameters, opt: .init(obscure: false))
+        let updateJSON = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(update)) as? [String: Any])
+        #expect(update.endpoint == "config/update")
+        #expect(updateJSON["type"] == nil)
+        #expect((updateJSON["opt"] as? [String: Bool])?["obscure"] == false)
+    }
+
+    @MainActor
+    @Test func configurationWriterUsesAnAuthenticatedJSONRequestAndPropagatesHTTPFailure() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let stubPrefix = "http://127.0.0.1:63942"
+        let config = fx.root.appendingPathComponent("rclone.conf")
+        let binaries = fx.fakeBinaries(["rclone": """
+        #!/bin/bash
+        if [[ "$1" == 'version' ]]; then
+            echo 'rclone v1.76.0'
+            exit 0
+        fi
+        test "$1" = '--config' && test "$2" = "\(config.path)" && test "$3" = 'rcd' || exit 1
+        test -n "$RCLONE_RC_USER" && test -n "$RCLONE_RC_PASS" || exit 1
+        /bin/sleep 0.15
+        printf '%s\n' 'NOTICE: Serving remote control on \(stubPrefix)/' >&2
+        exec /bin/sleep 15
+        """])
+        let session = RecordingURLProtocol.session()
+        defer { session.finishTasksAndInvalidate() }
+        RecordingURLProtocol.setHandler(forPrefix: stubPrefix) { request, data in
+            let object = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+            #expect(request.httpMethod == "POST")
+            #expect(request.value(forHTTPHeaderField: "Authorization")?.hasPrefix("Basic ") == true)
+            #expect(object?["name"] as? String == "isolated")
+            #expect(object?["parameters"] as? [String: String] == ["port": "2222", "user": "fixture"])
+            return request.url?.path == "/config/create" ? (200, "{}") : (422, "{}")
+        }
+        defer { RecordingURLProtocol.removeHandler(forPrefix: stubPrefix) }
+
+        let service = RcloneService(configURL: config, binaries: binaries, configurationSession: session)
+        await service.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
+        let parameters = ["port": "2222", "user": "fixture"]
+        try await service.configCreate(name: "isolated", type: "sftp", parameters: parameters, obscure: true)
+
+        do {
+            try await service.configUpdate(name: "isolated", parameters: parameters)
+            Issue.record("Expected an HTTP failure from config/update")
+        } catch {
+            #expect(error.localizedDescription.contains("HTTP 422 for config/update"))
+        }
+    }
+
+    @MainActor
+    @Test func configurationWriterReportsAnEarlyProcessExit() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let binaries = fx.fakeBinaries(["rclone": """
+        #!/bin/bash
+        if [[ "$1" == 'version' ]]; then
+            echo 'rclone v1.76.0'
+            exit 0
+        fi
+        echo 'CRITICAL: fixture cannot start' >&2
+        /bin/sleep 0.15
+        exit 2
+        """])
+        let binary = fx.root.appendingPathComponent("fake-bin/rclone")
+        let service = RcloneService(configURL: fx.root.appendingPathComponent("rclone.conf"), binaries: binaries)
+        await service.updateBinary(binary)
+        do {
+            try await service.configCreate(name: "isolated", type: "sftp", parameters: [:])
+            Issue.record("Expected startup failure")
+        } catch {
+            #expect(error.localizedDescription.contains("fixture cannot start"))
+        }
+    }
+
     @MainActor
     @Test func configCreateBuildsSortedArgumentsAndSucceeds() async throws {
         let fx = Fixtures()
@@ -428,9 +515,9 @@ struct RcloneServiceMoreTests {
             parameters: ["client_id": "abc", "region": "eu"],
             obscure: true
         )
-                #expect(fx.rcloneCalls() == [
+        #expect(fx.rcloneCalls() == [
             "version",
-            "--config \(service.configURL.path) config create work drive --non-interactive --obscure client_id ${env:OM_CONFIG_CLIENT_ID} region ${env:OM_CONFIG_REGION}",
+            "--config \(service.configURL.path) config create work drive --non-interactive --obscure client_id abc region eu",
         ])
     }
 
@@ -501,7 +588,7 @@ struct RcloneServiceMoreTests {
 
         try await service.configUpdate(name: "work", parameters: ["token": "tok2", "aaa": "1"])
         #expect(fx.rcloneCalls().last
-            == "--config \(service.configURL.path) config update work --non-interactive aaa ${env:OM_CONFIG_AAA} token ${env:OM_CONFIG_TOKEN}")
+            == "--config \(service.configURL.path) config update work --non-interactive aaa 1 token tok2")
     }
 
     @MainActor
@@ -601,7 +688,8 @@ struct RcloneServiceMoreTests {
         echo "$@" >> "\(fx.root.path)/rclone-calls.log"
         case "$*" in
           *lsd*)
-            echo "directory not found" >&2
+            echo "2026/12/10 10:33:32 NOTICE: No host key validation is being performed" >&2
+            echo "2026/12/10 10:33:32 CRITICAL: directory not found" >&2
             if [ -f "\(fx.root.path)/ok-mode" ]; then
               exit 0
             fi
@@ -621,7 +709,7 @@ struct RcloneServiceMoreTests {
             try await service.testConnection(remote: "gdrive:")
             Issue.record("expected connection failure")
         } catch {
-            #expect(error.localizedDescription.contains("directory not found"))
+            #expect(error.localizedDescription == "Connection test failed: CRITICAL: directory not found")
         }
     }
 

@@ -152,7 +152,8 @@ struct MountManagerReauthTests {
         let binaries = fx.fakeBinaries(scripts)
         let rclone = RcloneService(
             configURL: fx.root.appendingPathComponent("rclone.conf"),
-            binaries: binaries
+            binaries: binaries,
+            configWriter: fx.writeFakeConfiguration
         )
         let deps = DependencyManager(directory: fx.root, binaries: binaries, session: StubbedSession.make())
         let store = ConfigStore(directory: fx.root)
