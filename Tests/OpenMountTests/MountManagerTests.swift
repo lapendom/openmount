@@ -1536,6 +1536,49 @@ struct MountManagerTests {
     }
 
     @MainActor
+    @Test func exitWatcherCleansUpEvenWhenTheMountTableCannotBeRead() async throws {
+        var fx = Fixtures()
+        defer { fx.cleanup() }
+        let drive = makeDrive(fx, name: "Blind Probe")
+        fx.killsLeakedProcessesOnCleanup = true
+        let (manager, rclone, store) = makeHarness(
+            fx,
+            mountMode: .diesOnFlagAfterMount,
+            mountPath: drive.mountPath,
+            // The probe answers during the mount leg, then turns
+            // untrustworthy once the drive dies (spawn failure or
+            // non-zero exit under runner load - the observed CI flake
+            // shape). The watcher's cleanup gate must not read that
+            // as "not mounted": the stale entry gets the force-unmount
+            // attempt regardless, or a dead server's volume hangs
+            // with no cleanup path left.
+            extraScripts: [
+                "mount": [
+                    "#!/bin/bash",
+                    #"[ -f "\#(fx.root.path)/die-flag" ] && exit 1"#,
+                    #"[ -f "\#(fx.root.path)/mounted-Blind Probe" ] && echo "omsrc: on \#(normalized(drive.mountPath)) (nfsv4): ""#,
+                    "exit 0",
+                ].joined(separator: "\n") + "\n"
+            ]
+        )
+        await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
+        store.upsert(drive)
+
+        await manager.mount(drive)
+        #expect(manager.phase(for: drive.id) == .mounted)
+
+        writeFlag(fx, "die-flag")
+        let failed = await waitFor(30) { manager.phase(for: drive.id).isFailure }
+        #expect(failed)
+        let cleaned = await waitFor(30) {
+            !FileManager.default.fileExists(
+                atPath: fx.root.appendingPathComponent("mounted-Blind Probe").path
+            )
+        }
+        #expect(cleaned)
+    }
+
+    @MainActor
     @Test func openInFinderToleratesAMissingPath() {
         let fx = Fixtures()
         defer { fx.cleanup() }
