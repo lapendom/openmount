@@ -540,6 +540,36 @@ struct RcloneServiceMoreTests {
     }
 
     @MainActor
+    @Test func configurationWriterToleratesASlowBootingService() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let stubPrefix = "http://127.0.0.1:63958"
+        let config = fx.root.appendingPathComponent("rclone.conf")
+        // Six seconds is past the old hard-coded 5 s startup deadline:
+        // under CI runner load the real rcd takes just as long to reach
+        // its NOTICE line, and a busy machine must not fail a config
+        // write that would succeed on a quiet one.
+        let binaries = fx.fakeBinaries(["rclone": """
+        #!/bin/bash
+        if [[ "$1" == 'version' ]]; then
+            echo 'rclone v1.76.0'
+            exit 0
+        fi
+        /bin/sleep 6
+        printf '%s\n' 'NOTICE: Serving remote control on \(stubPrefix)/' >&2
+        exec /bin/sleep 15
+        """])
+        let session = RecordingURLProtocol.session()
+        defer { session.finishTasksAndInvalidate() }
+        RecordingURLProtocol.setHandler(forPrefix: stubPrefix) { _, _ in (200, "{}") }
+        defer { RecordingURLProtocol.removeHandler(forPrefix: stubPrefix) }
+
+        let service = RcloneService(configURL: config, binaries: binaries, configurationSession: session)
+        await service.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
+        try await service.configCreate(name: "slowboot", type: "sftp", parameters: ["host": "h"])
+    }
+
+    @MainActor
     @Test func configCreateWritesTheExactRequestPayloadAndSucceeds() async throws {
         let fx = Fixtures()
         defer { fx.cleanup() }
