@@ -163,6 +163,26 @@ struct ShellMoreTests {
         #expect(status == 0)
     }
 
+    @Test func shellRunSurvivesTaskCancellation() async throws {
+        // Covers awaitWithTimeout's cancelled-poller branch directly:
+        // cancellation loses the deadline but never the final wait -
+        // the run resolves with the process's own exit status once it
+        // exits by itself. Before the exit watcher learned to detach
+        // from the watcher registry, its self-cancellation exercised
+        // this branch accidentally; the branch is pinned on purpose
+        // now that the watcher stays uncancelled.
+        let start = Date()
+        let task = Task {
+            try await Shell.run(
+                URL(fileURLWithPath: "/bin/sleep"), ["2"], timeout: 30)
+        }
+        try await Task.sleep(nanoseconds: 150_000_000)
+        task.cancel()
+        let outcome = try await task.value
+        #expect(outcome.succeeded)
+        #expect(Date().timeIntervalSince(start) >= 1.9)
+    }
+
     @Test func liveProcessExitStatusSIGKillsATermImmuneProcess() async throws {
         let fx = Fixtures()
         defer { fx.cleanup() }

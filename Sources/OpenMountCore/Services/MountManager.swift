@@ -1041,6 +1041,18 @@ final class MountManager: ObservableObject {
             guard !self.expectedExit.contains(id) else { return }
             self.processes[id] = nil
             self.rcCredentials[id] = nil
+            // Detach from the watcher registry BEFORE stopping the
+            // drive's other watchers: stopWatchers cancels
+            // exitWatchers[id], and this task IS exitWatchers[id].
+            // Self-cancelling here would run the cleanup below in a
+            // cancelled task, where waitForEOF aborts its pipe drain
+            // on the first poll (an empty-but-successful probe then
+            // reads as "nothing mounted" and skips the cleanup) and
+            // awaitWithTimeout loses its deadline entirely (a wedged
+            // subprocess would hang the watcher forever). The task
+            // completes itself after setFailed; the registry slot is
+            // free for a remount's fresh watcher.
+            self.exitWatchers[id] = nil
             self.stopWatchers(id)
             // A dead NFS server leaves a stale mount entry; clean it up.
             // The gate fails closed: an unreadable table (nil) may not
