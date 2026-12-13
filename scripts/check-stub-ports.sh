@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 
 TMP=$(mktemp)
 trap 'rm -f "$TMP"' EXIT
-for f in Tests/OpenMountTests/*.swift; do
+find Tests/OpenMountTests -type f -name '*.swift' | sort | while IFS= read -r f; do
     grep -oE '(stubPrefix = "http://127\.0\.0\.1:|rcPort: )[0-9]+' "$f" 2>/dev/null \
         | grep -oE '[0-9]+$' | sort -nu \
         | while read -r p; do echo "$p $f"; done >> "$TMP" || true
