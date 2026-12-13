@@ -910,6 +910,31 @@ final class MountManager: ObservableObject {
         }
     }
 
+    /// Retires rclone processes orphaned by EARLIER sessions for
+    /// configured drives: the drive's signature in argv, the drive's
+    /// mount not live, and no owned process handle. v0.6.0 and earlier
+    /// could leak these on remounts (the health check now reaps its
+    /// own), but that fix does not sweep what already leaked, so this
+    /// runs once at startup: strays retire instead of requiring every
+    /// upgrading user to reboot. Live mounts are left for
+    /// reconcileAtLaunch to adopt; owned handles belong to the exit
+    /// watchers. Same ownership-verified SIGTERM/SIGKILL escalation
+    /// as the unmount path uses for adopted sessions.
+    func sweepOrphanedHelpers() async {
+        for drive in store.drives {
+            // Owned handle: the exit watchers own this drive's lifecycle.
+            if processes[drive.id] != nil { continue }
+            // Live mount: reconcileAtLaunch adopts the session behind it.
+            if await rclone.isMounted(path: drive.mountPath) { continue }
+            for pid in await rclone.findRclonePids(drive: drive) {
+                Log.mount.info(
+                    "Retiring orphaned rclone for \(drive.name, privacy: .public) (pid \(pid)) left by an earlier session"
+                )
+                await waitForExternalExit(drive: drive, pid: pid)
+            }
+        }
+    }
+
     // MARK: - Mount points
 
     /// Mount points must exist and be empty. /Volumes is root-owned, so the

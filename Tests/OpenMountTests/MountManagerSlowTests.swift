@@ -453,6 +453,68 @@ struct MountManagerSlowTests {
         }
     }
 
+    @MainActor
+    @Test func startupSweepRetiresOrphanedRcloneFromEarlierSessions() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let drive = makeDrive(fx, name: "Sweep Me")
+        // The stray: a real process only the sweep can end. Orphaned by
+        // an earlier session (the v0.6.0-era leak class): the drive's
+        // mount is not live, but an rclone signed over to it is still
+        // running. The fake pgrep reports it; nothing but the startup
+        // sweep reaps it.
+        let helper = try LiveProcess(program: URL(fileURLWithPath: "/bin/sleep"), arguments: ["120"])
+        let (manager, rclone, store) = makeHarness(
+            fx,
+            mountPath: drive.mountPath,
+            extraScripts: [
+                "pgrep": pgrepScript(lines: [
+                    "\(helper.pid) \(fx.root.path)/fake-bin/rclone --config \(fx.root.path)/rclone.conf serve nfs omremote: --addr 127.0.0.1:47905 --log-file \(fx.root.path)/logs/\(drive.id.uuidString).log",
+                ]),
+            ]
+        )
+        await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
+        store.upsert(drive)
+        // No mounted-<name> flag: this drive has no live mount.
+
+        await manager.sweepOrphanedHelpers()
+
+        let reaped = await waitFor(25) { !Shell.processAlive(pid: helper.pid) }
+        #expect(reaped)
+        if Shell.processAlive(pid: helper.pid) {
+            Shell.signal(pid: helper.pid, SIGKILL)
+        }
+    }
+
+    @MainActor
+    @Test func startupSweepLeavesLiveMountsAlone() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let drive = makeDrive(fx, name: "Still Live")
+        // A live mount is reconcileAtLaunch's to adopt, never the
+        // sweep's to kill: the server process behind a mounted volume
+        // must survive the sweep untouched.
+        let helper = try LiveProcess(program: URL(fileURLWithPath: "/bin/sleep"), arguments: ["120"])
+        let (manager, rclone, store) = makeHarness(
+            fx,
+            mountPath: drive.mountPath,
+            extraScripts: [
+                "pgrep": pgrepScript(lines: [
+                    "\(helper.pid) \(fx.root.path)/fake-bin/rclone --config \(fx.root.path)/rclone.conf serve nfs omremote: --addr 127.0.0.1:47906 --log-file \(fx.root.path)/logs/\(drive.id.uuidString).log",
+                ]),
+            ]
+        )
+        await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
+        store.upsert(drive)
+        writeFlag(fx, "mounted-\(URL(fileURLWithPath: drive.mountPath).lastPathComponent)")
+
+        await manager.sweepOrphanedHelpers()
+
+        #expect(Shell.processAlive(pid: helper.pid))
+        if Shell.processAlive(pid: helper.pid) {
+            Shell.signal(pid: helper.pid, SIGKILL)
+        }
+    }
 
 
     // MARK: - VFS stats poller (20s interval, RC client seam)

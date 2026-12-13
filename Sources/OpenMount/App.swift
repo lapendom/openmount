@@ -77,6 +77,11 @@ final class AppModel: ObservableObject {
             await oauth.clearOrphanedSignIns(binaryPath: binary.path)
         }
         loginItem.refresh()
+        // Retire rclone processes orphaned by earlier sessions (the
+        // v0.6.0-era leak class; the health check now reaps its own,
+        // but what already leaked needs this one startup pass) before
+        // reconcile adopts the surviving mounts.
+        await mounts.sweepOrphanedHelpers()
         await mounts.reconcileAtLaunch()
         await mounts.mountDrivesFlaggedForLogin()
         let driveCount = store.drives.count
