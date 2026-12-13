@@ -38,12 +38,6 @@
   extension runtime as its entry point, and the principal class
   registered with the ObjC runtime (three stacked silent defects fixed,
   four hard-fail build gates added; the v0.6.0 menu never appeared)
-- ✅ v0.8.0: startup orphan sweep - stray rclone processes left by dead
-  sessions retire at every launch (ppid 1 orphan check, per-signal
-  re-verification, fail-closed on an unreadable mount table), validated
-  end-to-end against the real rclone binary; slow-booting rclone
-  control servers get a 30 s patience window; per-architecture appex
-  build gates close the mixed-slice blind spot
 - ✅ v0.7.0: health-check remounts reap the adopted rclone process
   before spawning its replacement (no more orphaned serve processes
   after network blips plus app restarts)
@@ -54,6 +48,16 @@
   default, mount points in app container), tested and documented in
   FORKING.md, plus automatic stored-path relocation for
   container-based forks
+- ✅ v0.8.0: startup orphan sweep - stray rclone processes left by dead
+  sessions retire at every launch (ppid 1 orphan check, per-signal
+  re-verification, fail-closed on an unreadable mount table), validated
+  end-to-end against the real rclone binary; mount points and FUSE
+  remote paths containing " on " parse correctly (live mounts stay
+  visible to adoption, cleanup, and the sweep's rescue check); the
+  exit watcher's stale-entry cleanup fails closed and no longer
+  cancels its own task mid-probe; slow-booting rclone control servers
+  get a 30 s patience window; per-architecture appex build gates close
+  the mixed-slice blind spot
 
 ## Fork capabilities (in-repo, shippable only by signing forks)
 
