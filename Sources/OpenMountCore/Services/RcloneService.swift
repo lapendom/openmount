@@ -903,7 +903,8 @@ final class RcloneService: ObservableObject {
     /// unreadable answer counts as not-an-orphan. Same probe the
     /// orphaned-sign-in sweep uses.
     func isOrphan(pid: Int32) async -> Bool {
-        guard let outcome = try? await Shell.run(binaries.ps, ["-o", "ppid=", "-p", String(pid)], timeout: 5) else {
+        guard let outcome = try? await Shell.run(binaries.ps, ["-o", "ppid=", "-p", String(pid)], timeout: 5),
+              outcome.succeeded else {
             return false
         }
         let ppid = outcome.stdout.trimmingCharacters(in: .whitespacesAndNewlines)

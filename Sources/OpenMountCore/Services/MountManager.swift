@@ -942,9 +942,6 @@ final class MountManager: ObservableObject {
             // Live mount: reconcileAtLaunch already adopted it.
             if Self.isLiveMount(table, path: drive.mountPath) { continue }
             for pid in await rclone.findRclonePids(drive: drive) {
-                Log.mount.info(
-                    "Retiring orphaned rclone for \(drive.name, privacy: .public) (pid \(pid)) left by an earlier session"
-                )
                 await reapOrphanedHelper(drive: drive, pid: pid)
             }
         }
@@ -976,6 +973,9 @@ final class MountManager: ObservableObject {
             return !Self.isLiveMount(table, path: drive.mountPath)
         }
         guard await sweepable(), (await rclone.findRclonePids(drive: drive)).contains(pid) else { return }
+        Log.mount.info(
+            "Retiring orphaned rclone for \(drive.name, privacy: .public) (pid \(pid)) left by an earlier session"
+        )
         Shell.signal(pid: pid, SIGTERM)
         let deadline = Date().addingTimeInterval(3)
         while Date() < deadline {

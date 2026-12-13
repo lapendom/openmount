@@ -530,6 +530,7 @@ struct MountManagerSlowTests {
                 "pgrep": pgrepScript(lines: [
                     "\(helper.pid) \(fx.root.path)/fake-bin/rclone --config \(fx.root.path)/rclone.conf serve nfs omremote: --addr 127.0.0.1:47906 --log-file \(fx.root.path)/logs/\(drive.id.uuidString).log",
                 ]),
+                "ps": psScript(ppid: "1"),
             ]
         )
         await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
@@ -546,16 +547,38 @@ struct MountManagerSlowTests {
         let fx = Fixtures()
         defer { fx.cleanup() }
         let drive = makeDrive(fx, name: "Owned")
-        // A drive this session mounted (owned process handle, mounted
-        // phase, live mount-table entry): the sweep skips it entirely -
-        // the exit watchers own its lifecycle.
-        let (manager, rclone, store) = makeHarness(fx, mountPath: drive.mountPath)
+        // A drive this session mounted: an owned process handle and a
+        // mounted phase. The mounted flag is then removed (the table no
+        // longer vouches for the session) and the fake pgrep + ps
+        // (ppid 1) are armed so ONLY the busy/owned guard stands between
+        // the sweep and the owned server: deleting that guard must fail
+        // this test, not be masked by a later rescue.
+        let (manager, rclone, store) = makeHarness(
+            fx,
+            mountPath: drive.mountPath,
+            extraScripts: [
+                "pgrep": """
+                #!/bin/bash
+                pid=$(cat "\(fx.root.path)/owned-pid" 2>/dev/null)
+                if [ -n "$pid" ]; then
+                    echo "$pid \(fx.root.path)/fake-bin/rclone --config \(fx.root.path)/rclone.conf serve nfs omremote: --addr 127.0.0.1:4242 --log-file \(fx.root.path)/logs/\(drive.id.uuidString).log"
+                fi
+                exit 0
+                """,
+                "ps": psScript(ppid: "1"),
+            ]
+        )
         await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
         store.upsert(drive)
         await manager.mount(drive)
         #expect(manager.phase(for: drive.id) == .mounted)
         let ownedPid = manager.runtime(for: drive.id).pid
         #expect(ownedPid != nil)
+        if let ownedPid {
+            try? "\(ownedPid)".write(
+                to: fx.root.appendingPathComponent("owned-pid"), atomically: true, encoding: .utf8)
+        }
+        removeFlag(fx, "mounted-\(URL(fileURLWithPath: drive.mountPath).lastPathComponent)")
 
         await manager.sweepOrphanedHelpers()
 
@@ -695,6 +718,7 @@ struct MountManagerSlowTests {
                 "pgrep": pgrepScript(lines: [
                     "\(helper.pid) \(fx.root.path)/fake-bin/rclone --config \(fx.root.path)/rclone.conf serve nfs omremote: --addr 127.0.0.1:47910 --log-file \(fx.root.path)/logs/\(drive.id.uuidString).log",
                 ]),
+                "ps": psScript(ppid: "1"),
                 "mount": """
                 #!/bin/bash
                 exit 1
