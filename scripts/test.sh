@@ -40,6 +40,12 @@ CORE_SOURCES=(
     Sources/OpenMountCore/Views/AddConnectionView.swift
     Sources/OpenMountCore/Views/OnboardingView.swift
     Sources/OpenMountCore/Views/SettingsView.swift
+    # The FinderSync extension source: compiled into the single-module
+    # test binary (module-name OpenMountTests) so its runtime wiring
+    # (principal-class lookup, menu, notification hop) is covered by
+    # the 100% gate. The app binary itself never contains it; the
+    # appex build lives in scripts/build-findersync.sh.
+    Sources/OpenMountFinderSync/FinderSyncExtension.swift
 )
 
 TEST_SOURCES=(
@@ -48,6 +54,7 @@ TEST_SOURCES=(
     Tests/OpenMountTests/ConfigStoreTests.swift
     Tests/OpenMountTests/ConfigStoreMoreTests.swift
     Tests/OpenMountTests/BrandTests.swift
+    Tests/OpenMountTests/FinderSyncExtensionTests.swift
     Tests/OpenMountTests/ProtocolAdoptionTests.swift
     Tests/OpenMountTests/WizardStateTests.swift
     Tests/OpenMountTests/MountStateMoreTests.swift
@@ -98,6 +105,7 @@ swiftc \
     -swift-version 5 \
     -target "${ARCH}-apple-macos13.0" \
     -sdk "$SDK" \
+    -framework FinderSync \
     -F "$FW" \
     -Xlinker -rpath -Xlinker "$FW" \
     -Xlinker -rpath -Xlinker "/Library/Developer/CommandLineTools/Library/Developer/usr/lib" \
@@ -172,7 +180,7 @@ ls -la "$OUT"/coverage-*.profraw 2>&1 | awk '{print "PROFRAW:", $5, $9}'
 xcrun llvm-profdata merge -sparse "$OUT"/coverage-*.profraw -o "$OUT/coverage.profdata"
 xcrun llvm-cov export "$OUT/OpenMountTests" \
     -instr-profile="$OUT/coverage.profdata" \
-    -format lcov Sources/OpenMountCore > "$OUT/coverage.lcov" 2>/dev/null
+    -format lcov Sources/OpenMountCore Sources/OpenMountFinderSync > "$OUT/coverage.lcov" 2>/dev/null
 scripts/check-coverage.sh --self-test
 scripts/check-coverage.sh "$OUT/coverage.lcov"
 

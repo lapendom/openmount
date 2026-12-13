@@ -34,15 +34,22 @@ class FinderSyncExtension: FIFinderSync {
         return menu
     }
 
-    @objc private func refreshFolder(_ sender: Any?) {
+    @objc func refreshFolder(_ sender: Any?) {
         guard let target = FIFinderSyncController.default().targetedURL() else { return }
+        Self.postRefreshNotification(path: target.path)
+    }
+
+    /// The notification hop the main app observes. Static and internal
+    /// so the test harness can drive the post directly: the wiring
+    /// must be covered, not inferred from the private action alone.
+    static func postRefreshNotification(path: String) {
         // Tell the main app which folder to refresh. The notification
         // carries the path; the main app's observer resolves it to a
         // drive and calls refreshFolder(_:on:).
         DistributedNotificationCenter.default().postNotificationName(
             Notification.Name(rawValue: Self.refreshNotification),
             object: nil,
-            userInfo: ["path": target.path],
+            userInfo: ["path": path],
             deliverImmediately: true
         )
     }
