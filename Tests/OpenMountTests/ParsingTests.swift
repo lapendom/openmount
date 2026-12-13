@@ -175,15 +175,38 @@ struct ParsingTests {
         // The mount point is user-controlled (drive names); a volume
         // named "Skips on Ice" makes the table line
         // "<source> on /Volumes/Skips on Ice (nfs, ...)". The separator
-        // must be the FIRST " on " (NFS-stack sources never contain
-        // one); anchoring on the last one parses the mount point as
-        // "Ice", hiding a live mount from every table consumer
+        // must anchor where the mount point - always an absolute
+        // path - begins, or the mount point parses as "Ice" and a
+        // live mount at that path is hidden from every table consumer
         // including the orphan sweep's rescue check.
         let output = "localhost:/tmp om-src on /Volumes/Skips on Ice (nfs, nodev, nosuid, mounted by sulthonzh)"
         let entries = RcloneService.parseMountTable(output)
         #expect(entries.first?.mountPoint == "/Volumes/Skips on Ice")
         #expect(entries.first?.source == "localhost:/tmp om-src")
         #expect(entries.first?.fileSystem == "nfs")
+    }
+
+    @Test func parseMountTableHandlesOnInFuseRemotePath() {
+        // FUSE mounts carry the user's remotePath in the source column
+        // (rclone mount gdrive:Work on Hold /Volumes/Work), so the
+        // source may contain " on " too. The same absolute-path anchor
+        // must hold: misparsing the source side hides the live mount
+        // just as effectively.
+        let output = "gdrive:Work on Hold on /Volumes/Work (macfuse, nodev, nosuid, synchronous, mounted by sulthonzh)"
+        let entries = RcloneService.parseMountTable(output)
+        #expect(entries.first?.mountPoint == "/Volumes/Work")
+        #expect(entries.first?.source == "gdrive:Work on Hold")
+        #expect(entries.first?.fileSystem == "macfuse")
+    }
+
+    @Test func parseMountTableHandlesOnInSourceAndVolumeName() {
+        // The adversarial combination: " on " in the FUSE source AND
+        // in the volume name. The absolute-path anchor is the only
+        // separator position that parses both sides correctly.
+        let output = "gdrive:Work on Hold on /Volumes/Skips on Ice (macfuse, nodev, nosuid, synchronous, mounted by sulthonzh)"
+        let entries = RcloneService.parseMountTable(output)
+        #expect(entries.first?.mountPoint == "/Volumes/Skips on Ice")
+        #expect(entries.first?.source == "gdrive:Work on Hold")
     }
 
     @Test func normalizeMountPathResolvesTmpSymlink() {

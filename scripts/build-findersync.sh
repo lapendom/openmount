@@ -107,14 +107,14 @@ for ARCH in arm64 x86_64; do
         echo "  kills it with 'Connection init failed at lookup' (error 45)." >&2
         exit 1
     fi
+    if ! nm -arch "$ARCH" -u "$BIN" 2>/dev/null | grep -q "_NSExtensionMain"; then
+        echo "FATAL: the appex ${ARCH} slice never boots the extension runtime" >&2
+        echo "  Without _NSExtensionMain as the entry point the binary launches," >&2
+        echo "  exits immediately without registering its XPC service, and pkd" >&2
+        echo "  kills it with 'Connection init failed at lookup' (error 45)." >&2
+        exit 1
+    fi
 done
-if ! nm -u "$BIN" 2>/dev/null | grep -q "_NSExtensionMain"; then
-    echo "FATAL: the appex binary never boots the extension runtime" >&2
-    echo "  Without _NSExtensionMain as the entry point the binary launches," >&2
-    echo "  exits immediately without registering its XPC service, and pkd" >&2
-    echo "  kills it with 'Connection init failed at lookup' (error 45)." >&2
-    exit 1
-fi
 
 # Cross-check the plist against the binary instead of hardcoding the
 # principal class in two places: FinderSync resolves
@@ -133,13 +133,15 @@ if [ -z "$PRINCIPAL" ]; then
     echo "FATAL: NSExtensionPrincipalClass is missing from the appex plist" >&2
     exit 1
 fi
-if ! nm "$BIN" 2>/dev/null | grep -q "OBJC_CLASS_\$_${PRINCIPAL}"; then
-    echo "FATAL: the plist's principal class is not visible to the ObjC runtime" >&2
-    echo "  NSExtensionPrincipalClass names ${PRINCIPAL}, but no ObjC class" >&2
-    echo "  symbol matches it: NSClassFromString finds nothing and the" >&2
-    echo "  extension aborts during -begin()." >&2
-    exit 1
-fi
+for ARCH in arm64 x86_64; do
+    if ! nm -arch "$ARCH" "$BIN" 2>/dev/null | grep -q "OBJC_CLASS_\$_${PRINCIPAL}"; then
+        echo "FATAL: the appex ${ARCH} slice's principal class is not visible to the ObjC runtime" >&2
+        echo "  NSExtensionPrincipalClass names ${PRINCIPAL}, but no ObjC class" >&2
+        echo "  symbol matches it in the ${ARCH} slice: NSClassFromString finds" >&2
+        echo "  nothing and the extension aborts during -begin()." >&2
+        exit 1
+    fi
+done
 
 echo "==> Verifying the universal binary"
 lipo -info "$APP/Contents/MacOS/OpenMountFinderSync"
