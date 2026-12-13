@@ -59,15 +59,41 @@ swiftc \
 # 2. The app's actual design (null stdio + --log-file) must keep rclone
 #    alive and the mount usable after the parent exits: proves mounts
 #    survive app quit as documented.
+# Resolve the real rclone binary for this machine: RCLONE wins if set
+# (must be an executable file), else /opt/homebrew/bin/rclone (Apple
+# Silicon brew), then /usr/local/bin/rclone (Intel brew), then PATH.
+if [ -n "${RCLONE:-}" ]; then
+    if [ ! -f "$RCLONE" ] || [ ! -x "$RCLONE" ]; then
+        echo "E2E: RCLONE is set to '$RCLONE' but is not an executable file" >&2
+        exit 1
+    fi
+    RCLONE_BIN="$RCLONE"
+else
+    RCLONE_BIN=""
+    for candidate in /opt/homebrew/bin/rclone /usr/local/bin/rclone; do
+        if [ -f "$candidate" ] && [ -x "$candidate" ]; then
+            RCLONE_BIN="$candidate"
+            break
+        fi
+    done
+    if [ -z "$RCLONE_BIN" ]; then
+        RCLONE_BIN="$(command -v rclone || true)"
+    fi
+    if [ -z "$RCLONE_BIN" ]; then
+        echo "E2E: rclone binary not found; set RCLONE or install rclone (checked /opt/homebrew/bin/rclone, /usr/local/bin/rclone, PATH)" >&2
+        exit 1
+    fi
+fi
 E2E_ROOT="$(mktemp -d /tmp/om-e2e-mech.XXXXXX)"
 mkdir -p "$E2E_ROOT/src" "$E2E_ROOT/mnt"
 
 # Check 1: pipe stdio (control - expected to die)
-python3 - "$E2E_ROOT" <<'PYEOF'
+python3 - "$E2E_ROOT" "$RCLONE_BIN" <<'PYEOF'
 import subprocess, sys, os
 root = sys.argv[1]
+rclone = sys.argv[2]
 p = subprocess.Popen(
-    ["/usr/local/bin/rclone", "nfsmount", f"{root}/src", f"{root}/mnt",
+    [rclone, "nfsmount", f"{root}/src", f"{root}/mnt",
      "--vfs-cache-mode", "full", "--log-level", "INFO"],
     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 print(p.pid, flush=True)
@@ -87,7 +113,7 @@ sleep 1
 diskutil unmount "$E2E_ROOT/mnt" >/dev/null 2>&1 || true
 
 # Check 2: the app's design (null stdio + log file)
-( /usr/local/bin/rclone nfsmount "$E2E_ROOT/src" "$E2E_ROOT/mnt" \
+( "$RCLONE_BIN" nfsmount "$E2E_ROOT/src" "$E2E_ROOT/mnt" \
     --vfs-cache-mode full --log-level INFO --log-file "$E2E_ROOT/mount.log" \
     > /dev/null 2>&1 < /dev/null & )
 sleep 3
