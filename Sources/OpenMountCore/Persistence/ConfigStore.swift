@@ -75,7 +75,7 @@ final class ConfigStore: ObservableObject {
 
     let directory: URL
     let unmountAllOnQuitByDefault: Bool
-    static let systemVolumesFolder = "/Volumes"
+    nonisolated static let systemVolumesFolder = "/Volumes"
     let mountPointsInAppContainer: Bool
     private var fileURL: URL { directory.appendingPathComponent("config.json") }
 

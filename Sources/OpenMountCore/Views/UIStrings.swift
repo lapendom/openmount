@@ -73,6 +73,8 @@ enum UIStrings {
     static let showUploadQueue = LocalizedStringKey("Show Upload Queue...")
     static let showUploadQueueHelp = LocalizedStringKey("Pending uploads, retries, and failures from this drive's log")
     static let stopWaitingHelp = LocalizedStringKey("Ends the upload drain at its next check; the unmount then proceeds with the pending uploads aborted")
+    static let offline = LocalizedStringKey("Offline")
+    static let offlineDriveHelp = LocalizedStringKey("Saves stay on this Mac until the network returns.")
     static let networkOfflineBanner = "Network offline - drives may be unresponsive"
     static let refreshFolderPanelMessage = "Choose a folder to reload its listing from the server."
     static let refreshFolderPrompt = "Refresh"
@@ -96,6 +98,10 @@ enum UIStrings {
 
     static func vfsCacheUsage(_ size: String) -> LocalizedStringKey {
         "VFS cache \(size)"
+    }
+
+    static func offlineUploadsWaiting(_ count: Int) -> LocalizedStringKey {
+        "Offline - \(count) upload\(count == 1 ? "" : "s") waiting on this Mac"
     }
 
     static func removeDriveTitle(_ name: String) -> LocalizedStringKey {

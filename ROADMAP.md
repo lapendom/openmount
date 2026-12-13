@@ -50,6 +50,8 @@ folder-refresh action shipped in #15):
   size mismatches between a local and a remote folder. The interim
   path works today: `rclone check <local> <mounted> --combined -`
   (see the README FAQ)
+- 🔜 Offline indicator on mounted drive rows - shows when this Mac is
+  offline and how many uploads are waiting on this Mac.
 
 Already shipped from the same list: safe unmount with drain, pending
 upload counts, row density, Edit Drive in place, per-folder refresh

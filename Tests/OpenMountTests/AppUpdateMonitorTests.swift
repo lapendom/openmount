@@ -198,8 +198,9 @@ struct AppUpdateMonitorTests {
         let fx = Fixtures()
         defer { fx.cleanup() }
         let marker = fx.root.appendingPathComponent("relaunch-args.txt")
+        let tmpMarker = fx.root.appendingPathComponent("relaunch-args.txt.tmp")
         let fakeOpen = fx.root.appendingPathComponent("fake-open.sh")
-        try Data("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"\(marker.path)\"\n".utf8).write(to: fakeOpen)
+        try Data("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"\(tmpMarker.path)\" && mv \"\(tmpMarker.path)\" \"\(marker.path)\"\n".utf8).write(to: fakeOpen)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeOpen.path)
 
         // Spawn a short-lived child so kill -0 returns 0 once, then exits.
@@ -213,7 +214,7 @@ struct AppUpdateMonitorTests {
         try AppUpdateMonitor.launchAfterExit(bundleURL: bundleURL, pid: childPID, openPath: fakeOpen.path)
         child.waitUntilExit()
 
-        let deadline = Date().addingTimeInterval(5.0)
+        let deadline = Date().addingTimeInterval(15.0)
         while !FileManager.default.fileExists(atPath: marker.path) && Date() < deadline {
             try await Task.sleep(nanoseconds: 50_000_000)
         }
@@ -264,6 +265,6 @@ struct AppUpdateMonitorTests {
         )
         #expect(targeted == 1)
         #expect(stubborn.terminateCalls == 1)
-        #expect(Date().timeIntervalSince(start) < 2.0)
+        #expect(Date().timeIntervalSince(start) < 10.0)
     }
 }

@@ -6,6 +6,7 @@ import SwiftUI
 
 struct StatusDot: View {
     let phase: MountPhase
+    var connectivity: DriveConnectivity = .unknown
 
     var body: some View {
         Circle()
@@ -13,7 +14,10 @@ struct StatusDot: View {
             .frame(width: 8, height: 8)
     }
 
-    private var color: Color {
+    var color: Color {
+        if phase.isMountedLike && connectivity == .offline {
+            return .orange
+        }
         switch phase {
         case .mounted: return .green
         case .mounting, .unmounting: return .orange
@@ -82,6 +86,14 @@ struct DriveStatusText: View {
                     .font(.caption).foregroundColor(.red)
                     .lineLimit(2)
                     .truncationMode(.tail)
+            }
+            if runtime.phase.isMountedLike, runtime.connectivity == .offline {
+                let label: LocalizedStringKey = (runtime.uploadsPending ?? 0) > 0
+                    ? UIStrings.offlineUploadsWaiting(runtime.uploadsPending ?? 0)
+                    : UIStrings.offline
+                Text(label)
+                    .font(.caption2)
+                    .foregroundColor(.orange)
             }
             if runtime.phase == .mounted, let warning = runtime.lastError {
                 Text(warning)

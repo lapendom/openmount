@@ -297,7 +297,12 @@ struct DriveRow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 }
-                DriveStatusText(runtime: runtime)
+                if runtime.phase.isMountedLike, runtime.connectivity == .offline {
+                    DriveStatusText(runtime: runtime)
+                        .help(UIStrings.offlineDriveHelp)
+                } else {
+                    DriveStatusText(runtime: runtime)
+                }
                 if let cacheBytes = runtime.cacheBytes,
                    store.settings.showCacheUsage,
                    runtime.phase == .mounted {

@@ -25,6 +25,13 @@ enum MountPhase: Equatable {
     }
 }
 
+/// Measured host network reachability for a drive row.
+enum DriveConnectivity: Equatable {
+    case unknown
+    case online
+    case offline
+}
+
 /// One line of the macOS mount table (/sbin/mount output), parsed.
 struct MountEntry: Equatable {
     let source: String
@@ -64,4 +71,6 @@ struct DriveRuntime {
     /// True when the mount was found already running at app launch
     /// (orphan from a previous session) and was adopted rather than started.
     var isExternal = false
+    /// Last measured network state. Unknown until handleNetworkChange runs.
+    var connectivity: DriveConnectivity = .unknown
 }

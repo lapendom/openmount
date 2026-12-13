@@ -310,4 +310,46 @@ struct ComponentsViewTests {
         #expect(ViewProbe.textString(Text("100% done \("ok")!")) == "100% done ok!")
         #expect(ViewProbe.textString(Text("\(3.5)GB")) == "3.5GB")
     }
+
+    // MARK: - Offline indicator
+
+    @Test func statusDotShowsOfflineLookOnlyWhenMountedAndOffline() {
+        let offlineMounted = StatusDot(phase: .mounted, connectivity: .offline)
+        #expect(ViewProbe.findAll(offlineMounted.body, of: Circle.self).count == 1)
+        #expect(offlineMounted.color == .orange)
+        #expect(StatusDot(phase: .mounted, connectivity: .online).color == .green)
+        #expect(StatusDot(phase: .mounted, connectivity: .unknown).color == .green)
+        #expect(StatusDot(phase: .unmounted, connectivity: .offline).color != .orange)
+    }
+
+    @Test func driveStatusTextShowsOfflineIndicatorOnlyWhenMountedAndOffline() {
+        func texts(of runtime: DriveRuntime) -> [String] {
+            allTexts(in: DriveStatusText(runtime: runtime).body)
+        }
+
+        let offlineNil = DriveRuntime(phase: .mounted, backend: .nfs, uploadsPending: nil, connectivity: .offline)
+        #expect(texts(of: offlineNil).contains(UIStrings.offline.displayString))
+
+        let offlineZero = DriveRuntime(phase: .mounted, backend: .nfs, uploadsPending: 0, connectivity: .offline)
+        #expect(texts(of: offlineZero).contains(UIStrings.offline.displayString))
+
+        let offlineOne = DriveRuntime(phase: .mounted, backend: .nfs, uploadsPending: 1, connectivity: .offline)
+        let oneLabel = UIStrings.offlineUploadsWaiting(1).displayString
+        #expect(texts(of: offlineOne).contains(oneLabel))
+        #expect(oneLabel.contains("1 upload "))
+
+        let offlineThree = DriveRuntime(phase: .mounted, backend: .nfs, uploadsPending: 3, connectivity: .offline)
+        let threeLabel = UIStrings.offlineUploadsWaiting(3).displayString
+        #expect(texts(of: offlineThree).contains(threeLabel))
+        #expect(threeLabel.contains("3 uploads "))
+
+        let nonOffline: [DriveRuntime] = [
+            DriveRuntime(phase: .mounted, backend: .nfs, uploadsPending: 2, connectivity: .online),
+            DriveRuntime(phase: .mounted, backend: .nfs, uploadsPending: 2, connectivity: .unknown),
+            DriveRuntime(phase: .unmounted, uploadsPending: 2, connectivity: .offline),
+        ]
+        for runtime in nonOffline {
+            #expect(!texts(of: runtime).contains { $0.contains(UIStrings.offline.displayString) })
+        }
+    }
 }

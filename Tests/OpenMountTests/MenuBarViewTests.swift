@@ -820,4 +820,37 @@ struct MenuBarViewTests {
         )
         #expect(allTexts(in: withGeneric.body).contains(UIStrings.updateInstalledGeneric.displayString))
     }
+
+    // MARK: - Drive row offline indicator
+
+    @Test func driveRowShowsOfflineTextAndHelpOnlyWhenMountedAndOffline() async {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let world = makeWorld(fx)
+        let drive = makeDrive(fx)
+
+        func probe(_ runtime: DriveRuntime) -> (statusTexts: [String], helpKeys: [String]) {
+            let row = makeRow(fx, world: world, drive: drive, runtime: runtime)
+            let statusTexts = ViewProbe.findAll(row.body, of: DriveStatusText.self)
+                .flatMap { allTexts(in: $0.body) }
+            let helpKeys = ViewProbe.findAll(row.body, of: LocalizedStringKey.self)
+                .map(\.displayString)
+            return (statusTexts, helpKeys)
+        }
+
+        let offline = probe(DriveRuntime(phase: .mounted, backend: .nfs, uploadsPending: 2, connectivity: .offline))
+        #expect(offline.statusTexts.contains(UIStrings.offlineUploadsWaiting(2).displayString))
+        #expect(offline.helpKeys.contains(UIStrings.offlineDriveHelp.displayString))
+
+        let nonOffline: [DriveRuntime] = [
+            DriveRuntime(phase: .mounted, backend: .nfs, uploadsPending: 2, connectivity: .online),
+            DriveRuntime(phase: .mounted, backend: .nfs, uploadsPending: 2, connectivity: .unknown),
+            DriveRuntime(phase: .unmounted, uploadsPending: 2, connectivity: .offline),
+        ]
+        for runtime in nonOffline {
+            let probed = probe(runtime)
+            #expect(!probed.statusTexts.contains { $0.contains(UIStrings.offline.displayString) })
+            #expect(!probed.helpKeys.contains(UIStrings.offlineDriveHelp.displayString))
+        }
+    }
 }

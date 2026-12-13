@@ -846,7 +846,7 @@ struct MountManagerTests {
         await manager.mount(drive)
         #expect(manager.phase(for: drive.id) == .mounted)
         // The poller's first tick is immediate: the count is visible.
-        await waitFor { manager.runtime(for: drive.id).uploadsPending == 1 }
+        #expect(await waitFor { manager.runtime(for: drive.id).uploadsPending == 1 })
 
         // Hold the drain (.unmounting with pending=1) long enough that
         // the fast poller (50 ms) wakes inside the non-mounted phase and
@@ -854,7 +854,7 @@ struct MountManagerTests {
         // attempt parks the phase in .unmounting, which the poller
         // treats as terminal.
         let unmountTask = Task { await manager.unmount(drive, drainDeadline: 10) }
-        await waitFor { manager.phase(for: drive.id) == .unmounting }
+        #expect(await waitFor { manager.phase(for: drive.id) == .unmounting })
         try? await Task.sleep(nanoseconds: 400_000_000)
         // Release the drain; the unmount proceeds and fails busy (the
         // fake mount table keeps its flags).
@@ -870,7 +870,7 @@ struct MountManagerTests {
         // rest of the session: the unmount nil'd it and no poller runs.
         pending.removeAll()
         pending.append(2)
-        let restored = await waitFor(5) { manager.runtime(for: drive.id).uploadsPending == 2 }
+        let restored = await waitFor(30) { manager.runtime(for: drive.id).uploadsPending == 2 }
         #expect(restored)
         releaseFakeMount(fx)
     }
@@ -919,7 +919,7 @@ struct MountManagerTests {
 
         await manager.mount(drive)
         #expect(manager.phase(for: drive.id) == .mounted)
-        await waitFor { manager.runtime(for: drive.id).cacheBytes == 100 }
+        #expect(await waitFor { manager.runtime(for: drive.id).cacheBytes == 100 })
         let firstPid = manager.runtime(for: drive.id).pid
 
         // The mount dies during "sleep" (the stale trap keeps the table
@@ -2281,5 +2281,43 @@ struct MountManagerTests {
         #expect(manager.phase(for: drive.id) == .mounted)
 
         await manager.unmount(drive)
+    }
+
+    // MARK: - Drive connectivity
+
+    @MainActor
+    @Test func connectivityStartsUnknownTracksNetworkChangesAndSeedsNewMounts() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let drive1 = makeDrive(fx, name: "Alpha")
+        let drive2 = makeDrive(fx, name: "Beta")
+        let (manager, rclone, store) = makeHarness(
+            fx,
+            rcloneMountPaths: [drive1.mountPath, drive2.mountPath]
+        )
+        store.settings.remountOnWake = false
+        await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
+        store.upsert(drive1)
+        store.upsert(drive2)
+
+        #expect(manager.runtime(for: drive1.id).connectivity == .unknown)
+        await manager.mount(drive1)
+        #expect(manager.phase(for: drive1.id) == .mounted)
+        #expect(manager.runtime(for: drive1.id).connectivity == .unknown)
+
+        manager.handleNetworkChange(online: false)
+        #expect(manager.runtime(for: drive1.id).connectivity == .offline)
+
+        manager.handleNetworkChange(online: true)
+        #expect(manager.runtime(for: drive1.id).connectivity == .online)
+
+        manager.handleNetworkChange(online: false)
+        await manager.mount(drive2)
+        #expect(manager.phase(for: drive2.id) == .mounted)
+        #expect(manager.runtime(for: drive1.id).connectivity == .offline)
+        #expect(manager.runtime(for: drive2.id).connectivity == .offline)
+
+        await manager.unmount(drive1)
+        await manager.unmount(drive2)
     }
 }

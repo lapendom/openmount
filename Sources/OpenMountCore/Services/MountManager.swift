@@ -831,8 +831,15 @@ final class MountManager: ObservableObject {
         await healthCheck()
     }
 
+    private var lastConnectivity: DriveConnectivity = .unknown
+
     func handleNetworkChange(online: Bool) {
         networkOnline = online
+        let connectivity: DriveConnectivity = online ? .online : .offline
+        lastConnectivity = connectivity
+        for id in runtimes.keys {
+            runtimes[id]?.connectivity = connectivity
+        }
         networkCheckDebounce?.cancel()
         guard online, store.settings.remountOnWake else { return }
         Log.mount.info("Network path is back; re-checking mounts after the settle window")
@@ -1049,7 +1056,7 @@ final class MountManager: ObservableObject {
     // MARK: - Runtime state plumbing
 
     private func updateRuntime(_ id: UUID, _ mutate: (inout DriveRuntime) -> Void) {
-        var runtime = runtimes[id] ?? DriveRuntime()
+        var runtime = runtimes[id] ?? DriveRuntime(connectivity: lastConnectivity)
         mutate(&runtime)
         runtimes[id] = runtime
     }
