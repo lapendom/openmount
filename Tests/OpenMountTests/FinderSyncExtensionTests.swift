@@ -69,7 +69,12 @@ struct FinderSyncExtensionTests {
 
         FinderSyncExtension.postRefreshNotification(path: "/Volumes/Example Drive")
 
-        let delivered = await waitFor(5) {
+        // 30 s, not 5: distnoted delivery is asynchronous OS work, and
+        // on a loaded CI runner the hop can outlive a short budget
+        // (observed once in CI on 2026-12-13 with identical content
+        // passing locally and on rerun). The same bounded-patience
+        // shape every other real-process wait in this suite uses.
+        let delivered = await waitFor(30) {
             box.paths.contains("/Volumes/Example Drive")
         }
         #expect(delivered)
