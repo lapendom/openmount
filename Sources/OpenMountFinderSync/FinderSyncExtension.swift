@@ -10,6 +10,12 @@ import Foundation
 /// DistributedNotificationCenter (no XPC, no App Groups, no shared
 /// files: the extension is sandboxed, the main app is not, and a
 /// distributed notification crosses that boundary cleanly).
+/// The FinderSync framework resolves NSExtensionPrincipalClass
+/// ("FinderSyncExtension") through the ObjC runtime before
+/// instantiating the class; the @objc name pins the lookup.
+/// Without it the class registers only under its Swift-mangled
+/// name, the lookup fails, and the extension aborts in begin().
+@objc(FinderSyncExtension)
 class FinderSyncExtension: FIFinderSync {
     /// The distributed notification the main app observes.
     static let refreshNotification = "org.openmount.app.refreshFolder"

@@ -90,6 +90,14 @@ if ! nm -u "$APP/Contents/MacOS/OpenMountFinderSync" 2>/dev/null | grep -q "_NSE
     echo "  kills it with 'Connection init failed at lookup' (error 45)." >&2
     exit 1
 fi
+if ! nm "$APP/Contents/MacOS/OpenMountFinderSync" 2>/dev/null | grep -q 'OBJC_CLASS_\$_FinderSyncExtension'; then
+    echo "FATAL: the principal class is not visible to the ObjC runtime" >&2
+    echo "  The plist names NSExtensionPrincipalClass FinderSyncExtension;" >&2
+    echo "  a Swift class without @objc(FinderSyncExtension) registers only" >&2
+    echo "  under its mangled name, NSClassFromString finds nothing, and" >&2
+    echo "  -[FIFinderSyncExtension begin] aborts the launched extension." >&2
+    exit 1
+fi
 
 echo "==> Verifying the universal binary"
 lipo -info "$APP/Contents/MacOS/OpenMountFinderSync"
