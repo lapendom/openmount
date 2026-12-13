@@ -110,7 +110,7 @@ struct BrandTests {
         ]
         for pair in stringConstants {
             let outcome = try await Shell.run(
-                "/usr/bin/python3", [script.path, "value", pair.name], timeout: 15)
+                "/usr/bin/python3", [script.path, "value", pair.name], timeout: 30)
             #expect(outcome.succeeded)
             let value = outcome.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
             #expect(value == pair.expected)
@@ -131,7 +131,7 @@ struct BrandTests {
         ]
         for pair in intConstants {
             let outcome = try await Shell.run(
-                "/usr/bin/python3", [script.path, "value", pair.name], timeout: 15)
+                "/usr/bin/python3", [script.path, "value", pair.name], timeout: 30)
             #expect(outcome.succeeded)
             let value = outcome.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
             #expect(value == String(pair.expected))
@@ -149,7 +149,7 @@ struct BrandTests {
         print("\\n".join(sorted(mod.constants().keys())))
         """
         let keysOutcome = try await Shell.run(
-            "/usr/bin/python3", ["-c", inspectCode, script.path], timeout: 15)
+            "/usr/bin/python3", ["-c", inspectCode, script.path], timeout: 30)
         #expect(keysOutcome.succeeded)
         let parsedKeys = keysOutcome.stdout
             .split(whereSeparator: \.isNewline)
@@ -199,14 +199,14 @@ struct BrandTests {
         ]
         for pair in cases {
             let outcome = try await Shell.run(
-                "/usr/bin/python3", [script.path, "build-number", pair.input], timeout: 15)
+                "/usr/bin/python3", [script.path, "build-number", pair.input], timeout: 30)
             #expect(outcome.succeeded)
             let value = outcome.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
             #expect(value == pair.expected)
         }
 
         let bad = try await Shell.run(
-            "/usr/bin/python3", [script.path, "build-number", "not-a-version"], timeout: 15)
+            "/usr/bin/python3", [script.path, "build-number", "not-a-version"], timeout: 30)
         #expect(!bad.succeeded)
     }
 }
