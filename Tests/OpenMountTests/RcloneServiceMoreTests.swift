@@ -613,6 +613,18 @@ struct RcloneServiceMoreTests {
     }
 
     @MainActor
+    @Test func isOrphanFailsClosedWhenPSCannotRun() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        // No ps script installed: the probe cannot run, and "cannot
+        // verify parentage" must read as not-an-orphan, never as
+        // "go ahead and kill".
+        let binaries = fx.fakeBinaries([:])
+        let service = RcloneService(configURL: fx.root.appendingPathComponent("rclone.conf"), binaries: binaries)
+        #expect(await service.isOrphan(pid: 1) == false)
+    }
+
+    @MainActor
     @Test func configCreateWritesTheExactRequestPayloadAndSucceeds() async throws {
         let fx = Fixtures()
         defer { fx.cleanup() }

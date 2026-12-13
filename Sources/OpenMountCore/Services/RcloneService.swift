@@ -895,6 +895,22 @@ final class RcloneService: ObservableObject {
         return pids
     }
 
+    /// True when the process has been reparented to launchd (ppid 1):
+    /// its original parent is gone, the structural definition of an
+    /// orphan left behind by an earlier session. Anything with a live
+    /// parent (this app mid-mount, a sibling instance, a terminal-run
+    /// rclone) is never the sweep's to touch. Fails closed: an
+    /// unreadable answer counts as not-an-orphan. Same probe the
+    /// orphaned-sign-in sweep uses.
+    func isOrphan(pid: Int32) async -> Bool {
+        guard let outcome = try? await Shell.run(binaries.ps, ["-o", "ppid=", "-p", String(pid)], timeout: 5),
+              outcome.succeeded else {
+            return false
+        }
+        let ppid = outcome.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ppid == "1"
+    }
+
     // MARK: Output line parsing (pure, unit tested)
 
     /// Validates and splits user-provided extra rclone arguments.
