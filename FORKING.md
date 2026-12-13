@@ -77,7 +77,7 @@ search-order note), `nfsServerName` (Finder's Get Info and the eject
 dialogs) and `copyright` (About). Outside Brand.swift, `make app` embeds
 the FinderSync extension, whose menu types the old name (see below).
 Renaming the same two lines in a scratch checkout and running every
-test group fails 8 of the 484 tests; each fails on an expectation that
+test group fails 8 of the 587 tests; each fails on an expectation that
 still spells the old name, so each points at what to update. They are
 `identityDefaults` in `BrandTests` (the brand's own values), six tests
 of service-layer text that interpolates `Brand.appName` (the dependency,

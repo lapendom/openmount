@@ -49,7 +49,9 @@
 - **5 wizard providers, 30+ services** (Google Drive, OneDrive,
   Dropbox, S3-compatible covering 30+ services including AWS, Cloudflare
   R2, and Wasabi, plus SFTP for any SSH server). rclone itself
-  supports 56 other backends; the OpenMount wizard does not set
+  supports 56+ other backends (count at the provider matrix's
+  verified rclone snapshot; OpenMount installs current rclone, so
+  backends added since work too); the OpenMount wizard does not set
   them up
 - **Multiple accounts per provider** - two Google Drives on one Mac
 - **Safe unmount** - waits for rclone's upload queue to drain before
@@ -204,8 +206,9 @@ item 5) is on the roadmap as an optional follow-up; the command line
 covers the need today.
 
 **A provider I use is not in the wizard.** The wizard offers the five
-most common providers; every other rclone backend (56 more) works by
-editing `rclone.conf` directly - see
+most common providers; every other rclone backend (56+ at the
+verified snapshot, more with current rclone) works by editing
+`rclone.conf` directly - see
 [docs/provider-support-matrix.md](docs/provider-support-matrix.md)
 for the full, evidence-based list.
 
