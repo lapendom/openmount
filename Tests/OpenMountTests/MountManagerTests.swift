@@ -497,7 +497,6 @@ struct MountManagerTests {
         #expect(runtime.rcPort == 4242)
         #expect(runtime.backend == .nfs)
         #expect(runtime.isExternal == false)
-        #expect(runtime.startedAt != nil)
         #expect(FileManager.default.fileExists(atPath: logFile.path))
 
         let calls = fx.rcloneCalls().dropFirst() // the version probe ran first
@@ -1246,7 +1245,6 @@ struct MountManagerTests {
         #expect(runtime.phase == .mounted)
         #expect(runtime.pid == 4000001)
         #expect(runtime.isExternal)
-        #expect(runtime.startedAt != nil)
         #expect(runtime.rcPort == port)
         // Adoption must set the backend like a spawned mount does: the
         // engine tag renders from it and refreshFolder's NFS branch

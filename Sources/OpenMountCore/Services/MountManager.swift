@@ -258,7 +258,6 @@ final class MountManager: ObservableObject {
             let tail = currentLogTail(for: id)
             updateRuntime(id) {
                 $0.phase = .mounted
-                $0.startedAt = Date()
                 $0.mountingSince = nil
                 $0.mountingElapsedSeconds = nil
                 $0.rcPort = ports.rcPort
@@ -785,7 +784,6 @@ final class MountManager: ObservableObject {
                         $0.pid = pid
                         $0.backend = drive.backend.resolved(offersFuseEngine: dependencies.offersFuseEngine)
                         $0.isExternal = true
-                        $0.startedAt = Date()
                         $0.rcPort = port
                         $0.logTail = Self.tailLines(from: logText)
                     }
@@ -804,7 +802,6 @@ final class MountManager: ObservableObject {
                         $0.phase = .mounted
                         $0.pid = pid
                         $0.isExternal = true
-                        $0.startedAt = Date()
                     }
                     await unmount(drive, preserveMountPoint: true)
                     await mount(drive)

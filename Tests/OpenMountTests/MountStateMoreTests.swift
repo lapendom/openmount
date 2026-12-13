@@ -57,7 +57,6 @@ struct MountStateMoreTests {
         #expect(runtime.backend == nil)
         #expect(runtime.pid == nil)
         #expect(runtime.rcPort == nil)
-        #expect(runtime.startedAt == nil)
         #expect(runtime.cacheBytes == nil)
         #expect(runtime.lastError == nil)
         #expect(runtime.logTail.isEmpty)
@@ -69,13 +68,11 @@ struct MountStateMoreTests {
     }
 
     @Test func driveRuntimeHoldsPerDriveRuntimeFacts() {
-        let started = Date(timeIntervalSince1970: 1_760_000_000)
         var runtime = DriveRuntime()
         runtime.phase = .mounted
         runtime.backend = .nfs
         runtime.pid = 4321
         runtime.rcPort = 64702
-        runtime.startedAt = started
         runtime.cacheBytes = 1_048_576
         runtime.lastError = "volume busy"
         runtime.logTail = ["NOTICE: NFS Server running at 127.0.0.1:64175"]
@@ -85,7 +82,6 @@ struct MountStateMoreTests {
         #expect(runtime.backend == .nfs)
         #expect(runtime.pid == 4321)
         #expect(runtime.rcPort == 64702)
-        #expect(runtime.startedAt == started)
         #expect(runtime.cacheBytes == 1_048_576)
         #expect(runtime.lastError == "volume busy")
         #expect(runtime.logTail == ["NOTICE: NFS Server running at 127.0.0.1:64175"])
