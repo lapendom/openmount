@@ -794,9 +794,30 @@ final class RcloneService: ObservableObject {
         }
     }
 
-    func mountTable() async -> [MountEntry] {
-        guard let outcome = try? await Shell.run(binaries.mount, [], timeout: 10) else { return [] }
-        return Self.parseMountTable(outcome.stdout)
+    /// The kernel mount table, tolerant form: [] when the probe
+    /// cannot produce a trustworthy answer (legacy callers treat an
+    /// empty table as "not mounted").
+    func mountTable(timeout: TimeInterval = 10) async -> [MountEntry] {
+        await mountTableChecked(timeout: timeout) ?? []
+    }
+
+    /// The kernel mount table, or nil when no trustworthy read
+    /// succeeded (launch failure, timeout, or non-zero exit). Callers
+    /// making destructive decisions must treat nil as "cannot
+    /// verify", never as "nothing is mounted": conflating the two
+    /// lets a transient probe failure green-light acting on a table
+    /// that was never read. One retry absorbs the cold first spawn
+    /// under load (observed as the exit-watcher cleaned flake class:
+    /// a probe that outlives its budget read as an empty table and
+    /// the stale-entry cleanup was skipped); the second attempt
+    /// answers in milliseconds on any healthy host.
+    func mountTableChecked(timeout: TimeInterval = 10) async -> [MountEntry]? {
+        for _ in 0..<2 {
+            if let outcome = try? await Shell.run(binaries.mount, [], timeout: timeout), outcome.succeeded {
+                return Self.parseMountTable(outcome.stdout)
+            }
+        }
+        return nil
     }
 
     func isMounted(path: String) async -> Bool {

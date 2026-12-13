@@ -570,6 +570,49 @@ struct RcloneServiceMoreTests {
     }
 
     @MainActor
+    @Test func mountTableRetriesAProbeThatTimesOutUnderLoad() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        // The cold first spawn under runner load can outlive a short
+        // probe budget; the retry answers immediately (marker file).
+        // A transient probe failure must not read as an empty mount
+        // table: isMounted would answer false for a live mount, the
+        // exit watcher would skip the stale-entry cleanup, and (worst
+        // case) a destructive decision would act on a table it never
+        // actually read.
+        let marker = fx.root.appendingPathComponent("probe-ran").path
+        let binaries = fx.fakeBinaries(["mount": """
+        #!/bin/bash
+        if [ ! -f "\(marker)" ]; then
+            touch "\(marker)"
+            /bin/sleep 2
+        fi
+        echo 'localhost:/tmp om3-src on /private/tmp/om3-mnt (nfs, nodev, nosuid, mounted by fixture)'
+        """])
+        let service = RcloneService(configURL: fx.root.appendingPathComponent("rclone.conf"), binaries: binaries)
+        let entries = await service.mountTableChecked(timeout: 1)
+        #expect(entries?.contains { $0.mountPoint == "/private/tmp/om3-mnt" } == true)
+    }
+
+    @MainActor
+    @Test func mountTableCheckedReportsUnreadableAsNilNotEmpty() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        // A probe that exits non-zero produced no trustworthy table:
+        // nil, never []. The tolerant mountTable() wrapper keeps []
+        // for its legacy callers, but destructive callers must be
+        // able to tell "read failed" from "nothing is mounted".
+        let binaries = fx.fakeBinaries(["mount": """
+        #!/bin/bash
+        echo 'probe exploded' >&2
+        exit 1
+        """])
+        let service = RcloneService(configURL: fx.root.appendingPathComponent("rclone.conf"), binaries: binaries)
+        #expect(await service.mountTableChecked(timeout: 2) == nil)
+        #expect(await service.mountTable(timeout: 2) == [])
+    }
+
+    @MainActor
     @Test func configCreateWritesTheExactRequestPayloadAndSucceeds() async throws {
         let fx = Fixtures()
         defer { fx.cleanup() }
