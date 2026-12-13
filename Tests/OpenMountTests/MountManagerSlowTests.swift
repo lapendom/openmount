@@ -107,6 +107,10 @@ struct MountManagerSlowTests {
         try? "".write(to: fx.root.appendingPathComponent(name), atomically: true, encoding: .utf8)
     }
 
+    private func removeFlag(_ fx: Fixtures, _ name: String) {
+        try? FileManager.default.removeItem(at: fx.root.appendingPathComponent(name))
+    }
+
 
 
     @MainActor
@@ -384,6 +388,65 @@ struct MountManagerSlowTests {
         #expect(manager.phase(for: drive.id) == .unmounted)
         let died = await waitFor(30) { !Shell.processAlive(pid: helper.pid) }
         #expect(died)
+        // Defensive: never leave the helper behind.
+        if Shell.processAlive(pid: helper.pid) {
+            Shell.signal(pid: helper.pid, SIGKILL)
+        }
+    }
+
+    /// The 13 Dec 2026 incident: a network blip broke both Google-Drive
+    /// NFS mounts. The health check remounted them, but the adopted
+    /// rclone processes backing them were never stopped: after the app
+    /// restarts that had turned every owned session into an adopted
+    /// one, each remount orphaned another rclone. Three stale serve
+    /// processes were found on the live machine, sharing cache
+    /// directories with the replacement sessions. The health-check
+    /// remount must reap the adopted pid exactly like unmount does.
+    @MainActor
+    @Test func healthCheckRemountReapsTheAdoptedRclone() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let port = 47904
+        defer { URLProtocolStub.removeResponse(for: "http://127.0.0.1:\(port)/vfs/stats") }
+        let drive = makeDrive(fx, name: "Adopted Wake")
+        // The stand-in for the adopted rclone: a real process that only
+        // the reap can end inside the test window.
+        let helper = try LiveProcess(program: URL(fileURLWithPath: "/bin/sleep"), arguments: ["120"])
+        let (manager, rclone, store) = makeHarness(
+            fx,
+            mountPath: drive.mountPath,
+            extraScripts: [
+                "pgrep": pgrepScript(lines: [
+                    "\(helper.pid) \(fx.root.path)/fake-bin/rclone --config \(fx.root.path)/rclone.conf nfsmount omremote: \(drive.mountPath) --volname Adopted Wake --log-file \(fx.root.path)/logs/\(drive.id.uuidString).log",
+                ]),
+            ],
+            rcClientFactory: { port, creds in
+                RcloneRCClient(port: port, credentials: creds, session: StubbedSession.make())
+            }
+        )
+        await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
+        store.upsert(drive)
+        writeFlag(fx, "mounted-\(URL(fileURLWithPath: drive.mountPath).lastPathComponent)")
+        prepareAdoptionKit(fx, drive: drive, port: port)
+
+        await manager.reconcileAtLaunch()
+        #expect(manager.phase(for: drive.id) == .mounted)
+        #expect(manager.runtime(for: drive.id).pid == helper.pid)
+        #expect(manager.runtime(for: drive.id).isExternal)
+
+        // The network blip: the mount table entry vanishes.
+        removeFlag(fx, "mounted-\(URL(fileURLWithPath: drive.mountPath).lastPathComponent)")
+        manager.handleNetworkChange(online: true)
+
+        // The drive must come back on a fresh session ...
+        let remounted = await waitFor(30) {
+            let pid = manager.runtime(for: drive.id).pid
+            return pid != nil && pid != helper.pid && manager.phase(for: drive.id) == .mounted
+        }
+        #expect(remounted)
+        // ... and the adopted rclone must be reaped, not orphaned.
+        let reaped = await waitFor(20) { !Shell.processAlive(pid: helper.pid) }
+        #expect(reaped)
         // Defensive: never leave the helper behind.
         if Shell.processAlive(pid: helper.pid) {
             Shell.signal(pid: helper.pid, SIGKILL)
