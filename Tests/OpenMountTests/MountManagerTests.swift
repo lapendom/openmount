@@ -1579,6 +1579,54 @@ struct MountManagerTests {
     }
 
     @MainActor
+    @Test func exitWatcherCleansUpWhenTheMountTableAnswersLate() async throws {
+        var fx = Fixtures()
+        defer { fx.cleanup() }
+        let drive = makeDrive(fx, name: "Late Answer")
+        fx.killsLeakedProcessesOnCleanup = true
+        let (manager, rclone, store) = makeHarness(
+            fx,
+            mountMode: .diesOnFlagAfterMount,
+            mountPath: drive.mountPath,
+            // After the drive dies, the probe's output arrives from an
+            // inherited fd AFTER the probe process itself has exited
+            // (a detached grandchild holding the pipe write end - the
+            // exact case waitForEOF's bounded drain exists for). The
+            // watcher task must still be uncancelled to collect it: a
+            // self-cancelled task aborts the drain on its first 5 ms
+            // poll and reads an empty-but-successful probe as "nothing
+            // mounted", skipping the cleanup - the mechanism behind
+            // the exit-watcher flake (gate review finding 1).
+            extraScripts: [
+                "mount": [
+                    "#!/bin/bash",
+                    #"if [ ! -f "\#(fx.root.path)/die-flag" ]; then"#,
+                    #"  [ -f "\#(fx.root.path)/mounted-Late Answer" ] && echo "omsrc: on \#(normalized(drive.mountPath)) (nfsv4): ""#,
+                    "  exit 0",
+                    "fi",
+                    #"( sleep 0.5; [ -f "\#(fx.root.path)/mounted-Late Answer" ] && echo "omsrc: on \#(normalized(drive.mountPath)) (nfsv4): " ) &"#,
+                    "exit 0",
+                ].joined(separator: "\n") + "\n"
+            ]
+        )
+        await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
+        store.upsert(drive)
+
+        await manager.mount(drive)
+        #expect(manager.phase(for: drive.id) == .mounted)
+
+        writeFlag(fx, "die-flag")
+        let failed = await waitFor(30) { manager.phase(for: drive.id).isFailure }
+        #expect(failed)
+        let cleaned = await waitFor(30) {
+            !FileManager.default.fileExists(
+                atPath: fx.root.appendingPathComponent("mounted-Late Answer").path
+            )
+        }
+        #expect(cleaned)
+    }
+
+    @MainActor
     @Test func openInFinderToleratesAMissingPath() {
         let fx = Fixtures()
         defer { fx.cleanup() }
