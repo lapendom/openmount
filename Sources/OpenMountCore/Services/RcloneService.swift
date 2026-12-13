@@ -359,8 +359,13 @@ final class RcloneService: ObservableObject {
     }
 
     /// Use an authenticated local RC request to keep settings out of argv.
+    /// `startupPatience` is how long the writer waits for the rcd process
+    /// to reach its serving line before failing; the default tolerates a
+    /// loaded machine (CI runners) where process spawn plus the NOTICE
+    /// line can outlive a short budget.
     private static func writeConfiguration(
-        binary: URL, configURL: URL, request: RcloneConfigRequest, session: URLSession?
+        binary: URL, configURL: URL, request: RcloneConfigRequest, session: URLSession?,
+        startupPatience: TimeInterval = 30
     ) async throws {
         let credentials = RCCredentials.random()
         let server = try LiveProcess(
@@ -380,7 +385,12 @@ final class RcloneService: ObservableObject {
         let clientSession = session ?? URLSession(configuration: configuration)
         defer { if session == nil { clientSession.finishTasksAndInvalidate() } }
 
-        let deadline = Date().addingTimeInterval(5)
+        // 30 s, not the old 5: under CI runner load the rcd NOTICE line
+        // can take several seconds to appear, and a busy host must not
+        // fail a config write that succeeds on a quiet one. A dead or
+        // crashing rcd still fails fast through the isRunning exit and
+        // the log summary.
+        let deadline = Date().addingTimeInterval(startupPatience)
         while server.isRunning && Date() < deadline {
             let port = server.stderrString().split(whereSeparator: \.isNewline)
                 .compactMap { parseRCPort(line: String($0)) }.first
