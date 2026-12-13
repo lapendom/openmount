@@ -1,6 +1,6 @@
 # OpenMount Roadmap
 
-## Shipped (v0.7.0, December 2026)
+## Shipped (v0.8.0, December 2026)
 
 - ✅ NFS engine: kext-less, branded `OpenMount:` server name
 - ✅ FUSE engine: opt-in for macFUSE/FUSE-T users
@@ -48,6 +48,16 @@
   default, mount points in app container), tested and documented in
   FORKING.md, plus automatic stored-path relocation for
   container-based forks
+- ✅ v0.8.0: startup orphan sweep - stray rclone processes left by dead
+  sessions retire at every launch (ppid 1 orphan check, per-signal
+  re-verification, fail-closed on an unreadable mount table), validated
+  end-to-end against the real rclone binary; mount points and FUSE
+  remote paths containing " on " parse correctly (live mounts stay
+  visible to adoption, cleanup, and the sweep's rescue check); the
+  exit watcher's stale-entry cleanup fails closed and no longer
+  cancels its own task mid-probe; slow-booting rclone control servers
+  get a 30 s patience window; per-architecture appex build gates close
+  the mixed-slice blind spot
 
 ## Fork capabilities (in-repo, shippable only by signing forks)
 
