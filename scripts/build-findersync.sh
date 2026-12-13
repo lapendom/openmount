@@ -11,10 +11,16 @@
 # The main app embeds the .appex inside its PlugIns directory.
 #
 # Minimum system version 13.0 matches the main app
-# (LSMinimumSystemVersion in Packaging/Info.plist). The -Xlinker
-# -bundle -Xlinker -dylib flags produce an MH_BUNDLE-style extension
-# loadable by the FinderSync host and avoid the CLT SDK's SwiftUICore
-# implicit-linking issue with -parse-as-library.
+# (LSMinimumSystemVersion in Packaging/Info.plist). The extension links
+# as a plain MH_EXECUTE executable, exactly like every shipping
+# FinderSync appex: codesign embeds the sandbox entitlement only into
+# executables, and macOS only loads app-extension binaries that are
+# true executables. (An earlier revision linked with
+# -Xlinker -bundle -Xlinker -dylib to dodge a CLT SDK linking quirk;
+# that produced an MH_BUNDLE that signed and verified cleanly while
+# silently losing the entitlement - the appex then never loaded, which
+# is how v0.6.0 shipped the Finder menu broken. The post-sign checks
+# below now hard-fail on both regressions.)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -35,8 +41,6 @@ for ARCH in arm64 x86_64; do
         -sdk "$SDK" \
         -framework FinderSync \
         -framework Foundation \
-        -Xlinker -bundle \
-        -Xlinker -dylib \
         -emit-executable \
         -o "$OUT/OpenMountFinderSync.${ARCH}" \
         Sources/OpenMountFinderSync/FinderSyncExtension.swift
@@ -58,6 +62,26 @@ echo "==> Ad-hoc signing with the sandbox entitlement"
 codesign --force --sign - \
     --entitlements Packaging/findersync/entitlements.plist \
     "$APP"
+
+echo "==> Verifying the appex can actually load (MH_EXECUTE + entitlement)"
+# codesign silently drops --entitlements when signing an MH_BUNDLE binary:
+# the call succeeds, codesign --verify passes, and the appex ships looking
+# perfect while macOS never loads it (no process, no logs, no error).
+# That is exactly how v0.6.0 shipped the Finder menu broken on every
+# macOS version. A FinderSync appex must be a true MH_EXECUTE executable
+# carrying the App Sandbox entitlement; both are asserted here.
+ENTITLEMENTS="$(codesign -d --entitlements - "$APP" 2>/dev/null || true)"
+if ! grep -q "com.apple.security.app-sandbox" <<<"$ENTITLEMENTS"; then
+    echo "FATAL: the sandbox entitlement is missing from the appex signature" >&2
+    echo "  codesign embeds entitlements only into MH_EXECUTE binaries." >&2
+    echo "  Do not link the extension with -Xlinker -bundle -Xlinker -dylib." >&2
+    exit 1
+fi
+if ! file "$APP/Contents/MacOS/OpenMountFinderSync" | grep -q "executable"; then
+    echo "FATAL: the appex binary is not an executable (MH_EXECUTE)" >&2
+    echo "  macOS only loads app extensions whose binary is a true executable." >&2
+    exit 1
+fi
 
 echo "==> Verifying the universal binary"
 lipo -info "$APP/Contents/MacOS/OpenMountFinderSync"
