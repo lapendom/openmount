@@ -41,6 +41,7 @@ for ARCH in arm64 x86_64; do
         -sdk "$SDK" \
         -framework FinderSync \
         -framework Foundation \
+        -Xlinker -e -Xlinker _NSExtensionMain \
         -emit-executable \
         -o "$OUT/OpenMountFinderSync.${ARCH}" \
         Sources/OpenMountFinderSync/FinderSyncExtension.swift
@@ -80,6 +81,13 @@ fi
 if ! file "$APP/Contents/MacOS/OpenMountFinderSync" | grep -q "executable"; then
     echo "FATAL: the appex binary is not an executable (MH_EXECUTE)" >&2
     echo "  macOS only loads app extensions whose binary is a true executable." >&2
+    exit 1
+fi
+if ! nm -u "$APP/Contents/MacOS/OpenMountFinderSync" 2>/dev/null | grep -q "_NSExtensionMain"; then
+    echo "FATAL: the appex binary never boots the extension runtime" >&2
+    echo "  Without _NSExtensionMain as the entry point the binary launches," >&2
+    echo "  exits immediately without registering its XPC service, and pkd" >&2
+    echo "  kills it with 'Connection init failed at lookup' (error 45)." >&2
     exit 1
 fi
 
