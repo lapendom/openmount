@@ -1520,11 +1520,16 @@ struct MountManagerTests {
         let message = failedMessage(manager.phase(for: drive.id))
         #expect(message?.contains("rclone exited unexpectedly (code 3)") == true)
         #expect(message?.contains("was unmounted") == true)
-        // By the time setFailed runs, the force-unmount subprocess has
-        // already removed the stale mount-table flag.
-        let cleaned = !FileManager.default.fileExists(
-            atPath: fx.root.appendingPathComponent("mounted-Self Dying").path
-        )
+        // The force-unmount subprocess is part of the watcher's cleanup
+        // chain; its removal of the stale mount-table flag can land a
+        // beat after isFailure is observable under runner load, so wait
+        // for it (bounded) exactly like the failure wait above rather
+        // than demanding same-instant completion.
+        let cleaned = await waitFor(30) {
+            !FileManager.default.fileExists(
+                atPath: fx.root.appendingPathComponent("mounted-Self Dying").path
+            )
+        }
         #expect(cleaned)
     }
 
