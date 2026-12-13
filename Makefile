@@ -64,6 +64,11 @@ endif
 	mkdir -p "$(BUNDLE)/Contents/PlugIns"
 	cp -R build/findersync/OpenMountFinderSync.appex "$(BUNDLE)/Contents/PlugIns/"
 	codesign --force --sign - --entitlements Packaging/entitlements.plist "$(BUNDLE)"
+	@# The Finder menu is a claimed feature: hard-fail if the appex is
+	@# missing from the finished bundle or the embedding broke any
+	@# signature (codesign --deep walks into the nested appex).
+	@test -d "$(BUNDLE)/Contents/PlugIns/OpenMountFinderSync.appex" || { echo "FATAL: the FinderSync appex is not embedded in the app bundle" >&2; exit 1; }
+	codesign --verify --deep --strict "$(BUNDLE)"
 	@echo "Built $(BUNDLE)"
 
 install: app
