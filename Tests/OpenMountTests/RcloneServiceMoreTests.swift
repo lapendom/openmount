@@ -540,6 +540,79 @@ struct RcloneServiceMoreTests {
     }
 
     @MainActor
+    @Test func configurationWriterToleratesASlowBootingService() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        let stubPrefix = "http://127.0.0.1:63958"
+        let config = fx.root.appendingPathComponent("rclone.conf")
+        // Six seconds is past the old hard-coded 5 s startup deadline:
+        // under CI runner load the real rcd takes just as long to reach
+        // its NOTICE line, and a busy machine must not fail a config
+        // write that would succeed on a quiet one.
+        let binaries = fx.fakeBinaries(["rclone": """
+        #!/bin/bash
+        if [[ "$1" == 'version' ]]; then
+            echo 'rclone v1.76.0'
+            exit 0
+        fi
+        /bin/sleep 6
+        printf '%s\n' 'NOTICE: Serving remote control on \(stubPrefix)/' >&2
+        exec /bin/sleep 15
+        """])
+        let session = RecordingURLProtocol.session()
+        defer { session.finishTasksAndInvalidate() }
+        RecordingURLProtocol.setHandler(forPrefix: stubPrefix) { _, _ in (200, "{}") }
+        defer { RecordingURLProtocol.removeHandler(forPrefix: stubPrefix) }
+
+        let service = RcloneService(configURL: config, binaries: binaries, configurationSession: session)
+        await service.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
+        try await service.configCreate(name: "slowboot", type: "sftp", parameters: ["host": "h"])
+    }
+
+    @MainActor
+    @Test func mountTableRetriesAProbeThatTimesOutUnderLoad() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        // The cold first spawn under runner load can outlive a short
+        // probe budget; the retry answers immediately (marker file).
+        // A transient probe failure must not read as an empty mount
+        // table: isMounted would answer false for a live mount, the
+        // exit watcher would skip the stale-entry cleanup, and (worst
+        // case) a destructive decision would act on a table it never
+        // actually read.
+        let marker = fx.root.appendingPathComponent("probe-ran").path
+        let binaries = fx.fakeBinaries(["mount": """
+        #!/bin/bash
+        if [ ! -f "\(marker)" ]; then
+            touch "\(marker)"
+            /bin/sleep 2
+        fi
+        echo 'localhost:/tmp om3-src on /private/tmp/om3-mnt (nfs, nodev, nosuid, mounted by fixture)'
+        """])
+        let service = RcloneService(configURL: fx.root.appendingPathComponent("rclone.conf"), binaries: binaries)
+        let entries = await service.mountTableChecked(timeout: 1)
+        #expect(entries?.contains { $0.mountPoint == "/private/tmp/om3-mnt" } == true)
+    }
+
+    @MainActor
+    @Test func mountTableCheckedReportsUnreadableAsNilNotEmpty() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        // A probe that exits non-zero produced no trustworthy table:
+        // nil, never []. The tolerant mountTable() wrapper keeps []
+        // for its legacy callers, but destructive callers must be
+        // able to tell "read failed" from "nothing is mounted".
+        let binaries = fx.fakeBinaries(["mount": """
+        #!/bin/bash
+        echo 'probe exploded' >&2
+        exit 1
+        """])
+        let service = RcloneService(configURL: fx.root.appendingPathComponent("rclone.conf"), binaries: binaries)
+        #expect(await service.mountTableChecked(timeout: 2) == nil)
+        #expect(await service.mountTable(timeout: 2) == [])
+    }
+
+    @MainActor
     @Test func configCreateWritesTheExactRequestPayloadAndSucceeds() async throws {
         let fx = Fixtures()
         defer { fx.cleanup() }

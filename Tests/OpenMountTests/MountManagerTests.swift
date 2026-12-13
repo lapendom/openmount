@@ -228,12 +228,16 @@ struct MountManagerTests {
 
     /// Fake /sbin/mount: one flag-gated line per entry. Flags live in the
     /// fixture root (absolute); mount points are pre-normalized (realpath)
-    /// by the caller so isMounted matches.
+    /// by the caller so isMounted matches. Always exits 0 like the real
+    /// /sbin/mount when listing: without the explicit exit, bash's
+    /// last-command semantics make a missing final flag exit 1, which
+    /// reads as a failed probe rather than an empty table.
     private func mountTableScript(root: URL, entries: [(flag: String, mountPoint: String)]) -> String {
         var lines = ["#!/bin/bash"]
         for entry in entries {
             lines.append(#"[ -f "\#(root.path)/\#(entry.flag)" ] && echo "omsrc: on \#(entry.mountPoint) (nfsv4): ""#)
         }
+        lines.append("exit 0")
         return lines.joined(separator: "\n") + "\n"
     }
 
