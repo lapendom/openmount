@@ -359,8 +359,13 @@ final class RcloneService: ObservableObject {
     }
 
     /// Use an authenticated local RC request to keep settings out of argv.
+    /// `startupPatience` is how long the writer waits for the rcd process
+    /// to reach its serving line before failing; the default tolerates a
+    /// loaded machine (CI runners) where process spawn plus the NOTICE
+    /// line can outlive a short budget.
     private static func writeConfiguration(
-        binary: URL, configURL: URL, request: RcloneConfigRequest, session: URLSession?
+        binary: URL, configURL: URL, request: RcloneConfigRequest, session: URLSession?,
+        startupPatience: TimeInterval = 30
     ) async throws {
         let credentials = RCCredentials.random()
         let server = try LiveProcess(
@@ -380,7 +385,12 @@ final class RcloneService: ObservableObject {
         let clientSession = session ?? URLSession(configuration: configuration)
         defer { if session == nil { clientSession.finishTasksAndInvalidate() } }
 
-        let deadline = Date().addingTimeInterval(5)
+        // 30 s, not the old 5: under CI runner load the rcd NOTICE line
+        // can take several seconds to appear, and a busy host must not
+        // fail a config write that succeeds on a quiet one. A dead or
+        // crashing rcd still fails fast through the isRunning exit and
+        // the log summary.
+        let deadline = Date().addingTimeInterval(startupPatience)
         while server.isRunning && Date() < deadline {
             let port = server.stderrString().split(whereSeparator: \.isNewline)
                 .compactMap { parseRCPort(line: String($0)) }.first
@@ -784,9 +794,30 @@ final class RcloneService: ObservableObject {
         }
     }
 
-    func mountTable() async -> [MountEntry] {
-        guard let outcome = try? await Shell.run(binaries.mount, [], timeout: 10) else { return [] }
-        return Self.parseMountTable(outcome.stdout)
+    /// The kernel mount table, tolerant form: [] when the probe
+    /// cannot produce a trustworthy answer (legacy callers treat an
+    /// empty table as "not mounted").
+    func mountTable(timeout: TimeInterval = 10) async -> [MountEntry] {
+        await mountTableChecked(timeout: timeout) ?? []
+    }
+
+    /// The kernel mount table, or nil when no trustworthy read
+    /// succeeded (launch failure, timeout, or non-zero exit). Callers
+    /// making destructive decisions must treat nil as "cannot
+    /// verify", never as "nothing is mounted": conflating the two
+    /// lets a transient probe failure green-light acting on a table
+    /// that was never read. One retry absorbs the cold first spawn
+    /// under load (observed as the exit-watcher cleaned flake class:
+    /// a probe that outlives its budget read as an empty table and
+    /// the stale-entry cleanup was skipped); the second attempt
+    /// answers in milliseconds on any healthy host.
+    func mountTableChecked(timeout: TimeInterval = 10) async -> [MountEntry]? {
+        for _ in 0..<2 {
+            if let outcome = try? await Shell.run(binaries.mount, [], timeout: timeout), outcome.succeeded {
+                return Self.parseMountTable(outcome.stdout)
+            }
+        }
+        return nil
     }
 
     func isMounted(path: String) async -> Bool {
@@ -862,6 +893,22 @@ final class RcloneService: ObservableObject {
             }
         }
         return pids
+    }
+
+    /// True when the process has been reparented to launchd (ppid 1):
+    /// its original parent is gone, the structural definition of an
+    /// orphan left behind by an earlier session. Anything with a live
+    /// parent (this app mid-mount, a sibling instance, a terminal-run
+    /// rclone) is never the sweep's to touch. Fails closed: an
+    /// unreadable answer counts as not-an-orphan. Same probe the
+    /// orphaned-sign-in sweep uses.
+    func isOrphan(pid: Int32) async -> Bool {
+        guard let outcome = try? await Shell.run(binaries.ps, ["-o", "ppid=", "-p", String(pid)], timeout: 5),
+              outcome.succeeded else {
+            return false
+        }
+        let ppid = outcome.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ppid == "1"
     }
 
     // MARK: Output line parsing (pure, unit tested)

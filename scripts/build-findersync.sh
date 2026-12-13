@@ -11,10 +11,16 @@
 # The main app embeds the .appex inside its PlugIns directory.
 #
 # Minimum system version 13.0 matches the main app
-# (LSMinimumSystemVersion in Packaging/Info.plist). The -Xlinker
-# -bundle -Xlinker -dylib flags produce an MH_BUNDLE-style extension
-# loadable by the FinderSync host and avoid the CLT SDK's SwiftUICore
-# implicit-linking issue with -parse-as-library.
+# (LSMinimumSystemVersion in Packaging/Info.plist). The extension links
+# as a plain MH_EXECUTE executable, exactly like every shipping
+# FinderSync appex: codesign embeds the sandbox entitlement only into
+# executables, and macOS only loads app-extension binaries that are
+# true executables. (An earlier revision linked with
+# -Xlinker -bundle -Xlinker -dylib to dodge a CLT SDK linking quirk;
+# that produced an MH_BUNDLE that signed and verified cleanly while
+# silently losing the entitlement - the appex then never loaded, which
+# is how v0.6.0 shipped the Finder menu broken. The post-sign checks
+# below now hard-fail on both regressions.)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -35,8 +41,7 @@ for ARCH in arm64 x86_64; do
         -sdk "$SDK" \
         -framework FinderSync \
         -framework Foundation \
-        -Xlinker -bundle \
-        -Xlinker -dylib \
+        -Xlinker -e -Xlinker _NSExtensionMain \
         -emit-executable \
         -o "$OUT/OpenMountFinderSync.${ARCH}" \
         Sources/OpenMountFinderSync/FinderSyncExtension.swift
@@ -58,6 +63,83 @@ echo "==> Ad-hoc signing with the sandbox entitlement"
 codesign --force --sign - \
     --entitlements Packaging/findersync/entitlements.plist \
     "$APP"
+
+echo "==> Verifying the appex can actually load"
+# codesign silently drops --entitlements when signing an MH_BUNDLE binary:
+# the call succeeds, codesign --verify passes, and the appex ships looking
+# perfect while macOS never loads it (no process, no logs, no error).
+# That is exactly how v0.6.0 shipped the Finder menu broken on every
+# macOS version. A loadable FinderSync appex must, per architecture
+# slice: be a true MH_EXECUTE executable, carry the App Sandbox
+# entitlement, enter through LC_MAIN into _NSExtensionMain, and expose
+# the exact principal class its plist names. All are asserted here.
+ENTITLEMENTS="$(codesign -d --entitlements - "$APP" 2>/dev/null || true)"
+if ! grep -q "com.apple.security.app-sandbox" <<<"$ENTITLEMENTS"; then
+    echo "FATAL: the sandbox entitlement is missing from the appex signature" >&2
+    echo "  codesign embeds entitlements only into MH_EXECUTE binaries." >&2
+    echo "  Do not link the extension with -Xlinker -bundle -Xlinker -dylib." >&2
+    exit 1
+fi
+
+BIN="$APP/Contents/MacOS/OpenMountFinderSync"
+
+# `file` prints one line per architecture slice of a universal binary;
+# grepping the whole output once would pass while a single slice is a
+# bundle. Every shipped slice must be a true executable with a real
+# LC_MAIN entry point (a missing LC_MAIN means the process exits 0
+# before reaching _NSExtensionMain and pkd kills it with error 45).
+FILE_OUT="$(file "$BIN")"
+for ARCH in arm64 x86_64; do
+    ARCH_LINE="$(grep "for architecture ${ARCH})" <<<"$FILE_OUT" || true)"
+    if [ -z "$ARCH_LINE" ]; then
+        echo "FATAL: the appex binary has no ${ARCH} slice" >&2
+        exit 1
+    fi
+    if ! grep -q "executable" <<<"$ARCH_LINE"; then
+        echo "FATAL: the appex ${ARCH} slice is not an executable (MH_EXECUTE)" >&2
+        echo "  macOS only loads app extension slices that are true executables." >&2
+        exit 1
+    fi
+    if ! otool -arch "$ARCH" -l "$BIN" 2>/dev/null | grep -q "LC_MAIN"; then
+        echo "FATAL: the appex ${ARCH} slice has no LC_MAIN entry point" >&2
+        echo "  The binary never enters _NSExtensionMain: it launches, exits" >&2
+        echo "  0 immediately without registering its XPC service, and pkd" >&2
+        echo "  kills it with 'Connection init failed at lookup' (error 45)." >&2
+        exit 1
+    fi
+done
+if ! nm -u "$BIN" 2>/dev/null | grep -q "_NSExtensionMain"; then
+    echo "FATAL: the appex binary never boots the extension runtime" >&2
+    echo "  Without _NSExtensionMain as the entry point the binary launches," >&2
+    echo "  exits immediately without registering its XPC service, and pkd" >&2
+    echo "  kills it with 'Connection init failed at lookup' (error 45)." >&2
+    exit 1
+fi
+
+# Cross-check the plist against the binary instead of hardcoding the
+# principal class in two places: FinderSync resolves
+# NSExtensionPrincipalClass with NSClassFromString before instantiating
+# the class, so the plist name must match a real ObjC class symbol in
+# the binary (a Swift class registers only under its @objc(...) name).
+# CFBundleExecutable must match the binary actually shipped in MacOS/.
+PLIST_EXECUTABLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$PLIST" 2>/dev/null || true)"
+if [[ "$PLIST_EXECUTABLE" != "OpenMountFinderSync" ]]; then
+    echo "FATAL: CFBundleExecutable in the appex plist is '${PLIST_EXECUTABLE}'" >&2
+    echo "  but the bundle ships MacOS/OpenMountFinderSync." >&2
+    exit 1
+fi
+PRINCIPAL="$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPrincipalClass' "$PLIST" 2>/dev/null || true)"
+if [ -z "$PRINCIPAL" ]; then
+    echo "FATAL: NSExtensionPrincipalClass is missing from the appex plist" >&2
+    exit 1
+fi
+if ! nm "$BIN" 2>/dev/null | grep -q "OBJC_CLASS_\$_${PRINCIPAL}"; then
+    echo "FATAL: the plist's principal class is not visible to the ObjC runtime" >&2
+    echo "  NSExtensionPrincipalClass names ${PRINCIPAL}, but no ObjC class" >&2
+    echo "  symbol matches it: NSClassFromString finds nothing and the" >&2
+    echo "  extension aborts during -begin()." >&2
+    exit 1
+fi
 
 echo "==> Verifying the universal binary"
 lipo -info "$APP/Contents/MacOS/OpenMountFinderSync"

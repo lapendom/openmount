@@ -104,6 +104,7 @@ struct MountManagerReauthTests {
         """
         #!/bin/bash
         [ -f "\(root.path)/mounted-flag" ] && echo "omsrc: on \(RcloneService.normalizeMountPath(mountPath)) (nfsv4): "
+        exit 0
         """
     }
 

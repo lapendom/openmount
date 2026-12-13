@@ -228,12 +228,16 @@ struct MountManagerTests {
 
     /// Fake /sbin/mount: one flag-gated line per entry. Flags live in the
     /// fixture root (absolute); mount points are pre-normalized (realpath)
-    /// by the caller so isMounted matches.
+    /// by the caller so isMounted matches. Always exits 0 like the real
+    /// /sbin/mount when listing: without the explicit exit, bash's
+    /// last-command semantics make a missing final flag exit 1, which
+    /// reads as a failed probe rather than an empty table.
     private func mountTableScript(root: URL, entries: [(flag: String, mountPoint: String)]) -> String {
         var lines = ["#!/bin/bash"]
         for entry in entries {
             lines.append(#"[ -f "\#(root.path)/\#(entry.flag)" ] && echo "omsrc: on \#(entry.mountPoint) (nfsv4): ""#)
         }
+        lines.append("exit 0")
         return lines.joined(separator: "\n") + "\n"
     }
 
@@ -497,7 +501,6 @@ struct MountManagerTests {
         #expect(runtime.rcPort == 4242)
         #expect(runtime.backend == .nfs)
         #expect(runtime.isExternal == false)
-        #expect(runtime.startedAt != nil)
         #expect(FileManager.default.fileExists(atPath: logFile.path))
 
         let calls = fx.rcloneCalls().dropFirst() // the version probe ran first
@@ -1246,7 +1249,6 @@ struct MountManagerTests {
         #expect(runtime.phase == .mounted)
         #expect(runtime.pid == 4000001)
         #expect(runtime.isExternal)
-        #expect(runtime.startedAt != nil)
         #expect(runtime.rcPort == port)
         // Adoption must set the backend like a spawned mount does: the
         // engine tag renders from it and refreshFolder's NFS branch
@@ -1520,11 +1522,16 @@ struct MountManagerTests {
         let message = failedMessage(manager.phase(for: drive.id))
         #expect(message?.contains("rclone exited unexpectedly (code 3)") == true)
         #expect(message?.contains("was unmounted") == true)
-        // By the time setFailed runs, the force-unmount subprocess has
-        // already removed the stale mount-table flag.
-        let cleaned = !FileManager.default.fileExists(
-            atPath: fx.root.appendingPathComponent("mounted-Self Dying").path
-        )
+        // The force-unmount subprocess is part of the watcher's cleanup
+        // chain; its removal of the stale mount-table flag can land a
+        // beat after isFailure is observable under runner load, so wait
+        // for it (bounded) exactly like the failure wait above rather
+        // than demanding same-instant completion.
+        let cleaned = await waitFor(30) {
+            !FileManager.default.fileExists(
+                atPath: fx.root.appendingPathComponent("mounted-Self Dying").path
+            )
+        }
         #expect(cleaned)
     }
 

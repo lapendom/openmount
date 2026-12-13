@@ -86,6 +86,7 @@ def check_source_registration(root: Path) -> tuple[list[str], dict[str, int]]:
     errors: list[str] = []
     core_disk = list_swift_files(root, "Sources/OpenMountCore")
     app_disk = list_swift_files(root, "Sources/OpenMount")
+    ext_disk = list_swift_files(root, "Sources/OpenMountFinderSync")
     test_disk = list_swift_files(root, "Tests/OpenMountTests")
     runner_disk = list_swift_files(root, "scripts/test-runner")
 
@@ -111,6 +112,7 @@ def check_source_registration(root: Path) -> tuple[list[str], dict[str, int]]:
 
     core_set = set(core_disk)
     app_set = set(app_disk)
+    ext_set = set(ext_disk)
     test_set = set(test_disk)
 
     expected_build = core_set | app_set
@@ -119,13 +121,16 @@ def check_source_registration(root: Path) -> tuple[list[str], dict[str, int]]:
     for rel in sorted(set(build_sources) - expected_build):
         errors.append(f"scripts/build.sh:SOURCES has unexpected path: {rel}")
 
-    for label, entries in [
-        ("scripts/test.sh:CORE_SOURCES", test_core),
-        ("scripts/e2e.sh:CORE_SOURCES", e2e_core),
+    # The FinderSync extension source compiles into the single-module
+    # test binary (its runtime wiring is coverage-gated) but never into
+    # the app executable: the appex binary has its own build script.
+    for label, entries, allowed in [
+        ("scripts/test.sh:CORE_SOURCES", test_core, core_set | ext_set),
+        ("scripts/e2e.sh:CORE_SOURCES", e2e_core, core_set),
     ]:
-        for rel in sorted(core_set - set(entries)):
+        for rel in sorted(allowed - set(entries)):
             errors.append(f"{label} missing file: {rel}")
-        for rel in sorted(set(entries) - core_set):
+        for rel in sorted(set(entries) - allowed):
             errors.append(f"{label} has unexpected path: {rel}")
 
     expected_test = test_set | set(runner_disk)

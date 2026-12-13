@@ -1,6 +1,6 @@
 # OpenMount Roadmap
 
-## Shipped (v0.6.0, December 2026)
+## Shipped (v0.7.0, December 2026)
 
 - ✅ NFS engine: kext-less, branded `OpenMount:` server name
 - ✅ FUSE engine: opt-in for macFUSE/FUSE-T users
@@ -33,6 +33,21 @@
 - ✅ 100% line coverage gate, CI-enforced
 - ✅ Homebrew distribution (brew install --cask sulthonzh/tap/openmount)
 - ✅ Universal binary (arm64 + x86_64, one download every Mac)
+- ✅ v0.7.0: the FinderSync extension actually loads - the appex built
+  as a true executable with the sandbox entitlement embedded, the
+  extension runtime as its entry point, and the principal class
+  registered with the ObjC runtime (three stacked silent defects fixed,
+  four hard-fail build gates added; the v0.6.0 menu never appeared)
+- ✅ v0.7.0: health-check remounts reap the adopted rclone process
+  before spawning its replacement (no more orphaned serve processes
+  after network blips plus app restarts)
+- ✅ v0.7.0: offline indicator on mounted drive rows - shows when this
+  Mac is offline and how many uploads are waiting on this Mac
+- ✅ v0.7.0: six Brand.swift fork capability switches (admin prompts,
+  FUSE installer, bundled rclone, FUSE engine, unmount-on-quit
+  default, mount points in app container), tested and documented in
+  FORKING.md, plus automatic stored-path relocation for
+  container-based forks
 
 ## Fork capabilities (in-repo, shippable only by signing forks)
 
@@ -50,8 +65,6 @@ folder-refresh action shipped in #15):
   size mismatches between a local and a remote folder. The interim
   path works today: `rclone check <local> <mounted> --combined -`
   (see the README FAQ)
-- 🔜 Offline indicator on mounted drive rows - shows when this Mac is
-  offline and how many uploads are waiting on this Mac.
 
 Already shipped from the same list: safe unmount with drain, pending
 upload counts, row density, Edit Drive in place, per-folder refresh

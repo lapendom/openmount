@@ -202,6 +202,16 @@ jobs:
             TITLE="OpenMount v$VERSION (unsigned)"
           fi
           ARGS=(create "$TAG" "$ZIP" "$ZIP.sha256" --title "$TITLE")
+          # Prerelease tags (any tag containing a hyphen, e.g.
+          # v0.8.0-rc1) must not steal the Latest badge from the
+          # stable line: mark them prerelease. Stable tags pin
+          # --latest explicitly so the badge never depends on
+          # GitHub's default ordering.
+          if [[ "$TAG" == *-* ]]; then
+            ARGS+=(--prerelease)
+          else
+            ARGS+=(--latest)
+          fi
           if [ -f "$NOTES" ]; then
             ARGS+=(--notes-file "$NOTES")
           else

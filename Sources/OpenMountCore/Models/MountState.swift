@@ -47,7 +47,6 @@ struct DriveRuntime {
     var pid: Int32?
     /// Remote-control API port for the live rclone process.
     var rcPort: Int?
-    var startedAt: Date?
     /// Last known VFS disk cache usage, from rc vfs/stats.
     var cacheBytes: Int64?
     /// Uploads rclone still has to send (writeback queue), from the

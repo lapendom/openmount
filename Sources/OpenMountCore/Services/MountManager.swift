@@ -258,7 +258,6 @@ final class MountManager: ObservableObject {
             let tail = currentLogTail(for: id)
             updateRuntime(id) {
                 $0.phase = .mounted
-                $0.startedAt = Date()
                 $0.mountingSince = nil
                 $0.mountingElapsedSeconds = nil
                 $0.rcPort = ports.rcPort
@@ -785,7 +784,6 @@ final class MountManager: ObservableObject {
                         $0.pid = pid
                         $0.backend = drive.backend.resolved(offersFuseEngine: dependencies.offersFuseEngine)
                         $0.isExternal = true
-                        $0.startedAt = Date()
                         $0.rcPort = port
                         $0.logTail = Self.tailLines(from: logText)
                     }
@@ -804,7 +802,6 @@ final class MountManager: ObservableObject {
                         $0.phase = .mounted
                         $0.pid = pid
                         $0.isExternal = true
-                        $0.startedAt = Date()
                     }
                     await unmount(drive, preserveMountPoint: true)
                     await mount(drive)
@@ -874,6 +871,18 @@ final class MountManager: ObservableObject {
                     process.terminate()
                     _ = await process.exitStatus(timeout: 5)
                     processes[id] = nil
+                } else if let pid = runtime(for: id).pid {
+                    // Adopted session (the app restarted since the mount):
+                    // no owned process handle, but the pid is recorded.
+                    // Reap it before the remount spawns its replacement,
+                    // or the old rclone is orphaned: alive, serving
+                    // nothing, and sharing the drive's cache directory
+                    // with the new process. On 13 Dec 2026 three such
+                    // orphans had accumulated on a live machine after a
+                    // network flap and two app restarts. Same
+                    // ownership-verified SIGTERM/SIGKILL escalation as
+                    // the unmount path uses for adopted sessions.
+                    await waitForExternalExit(drive: drive, pid: pid)
                 }
                 // The terminate may itself have left a stale entry.
                 if await rclone.isMounted(path: drive.mountPath) {
@@ -896,6 +905,82 @@ final class MountManager: ObservableObject {
             // Listing drift self-heals via the 30-minute dir-cache TTL;
             // the per-folder Refresh action covers explicit needs.
         }
+    }
+
+    /// Retires rclone processes orphaned by EARLIER sessions for
+    /// configured drives whose mounts are not live: reparented to
+    /// launchd (ppid 1) when the earlier app died, carrying the
+    /// drive's argv signature, with no owned process handle and the
+    /// drive not busy mounting. v0.6.0 and earlier could leak these
+    /// on remounts (the health check now reaps its own), but that
+    /// fix does not sweep what already leaked, so this runs once at
+    /// startup: strays retire instead of requiring every upgrading
+    /// user to reboot.
+    ///
+    /// Scope: only drives whose mount is dead are swept. A stray
+    /// coexisting with a live replacement server (the drive stayed
+    /// mounted across the upgrade) is skipped with its drive and
+    /// needs an eject plus relaunch, and strays for drives no longer
+    /// configured are never touched.
+    ///
+    /// Safety: fails closed (an unreadable mount table sweeps
+    /// nothing), and every precondition is re-verified immediately
+    /// before each signal, so a mount that goes live mid-sweep
+    /// rescues its server.
+    func sweepOrphanedHelpers() async {
+        guard let table = await rclone.mountTableChecked() else {
+            Log.mount.info("Skipping the orphan sweep: the mount table could not be read")
+            return
+        }
+        for drive in store.drives {
+            // Busy or owned (mounted, mounting, or unmounting): the
+            // session machinery owns this drive's lifecycle.
+            guard phase(for: drive.id) == .unmounted, processes[drive.id] == nil else { continue }
+            // Live mount: reconcileAtLaunch already adopted it.
+            if Self.isLiveMount(table, path: drive.mountPath) { continue }
+            for pid in await rclone.findRclonePids(drive: drive) {
+                await reapOrphanedHelper(drive: drive, pid: pid)
+            }
+        }
+    }
+
+    /// Whether the table shows a live mount at the path (raw or
+    /// symlink-normalized, matching isMounted's comparison).
+    private nonisolated static func isLiveMount(_ table: [MountEntry], path: String) -> Bool {
+        let normalized = RcloneService.normalizeMountPath(path)
+        return table.contains { $0.mountPoint == path || $0.mountPoint == normalized }
+    }
+
+    /// The sweep's reap ladder: verify every precondition, SIGTERM,
+    /// 3 s grace, re-verify, SIGKILL. Deliberately NOT the unmount
+    /// path's waitForExternalExit: that ladder grants a 10 s
+    /// natural-exit window because a draining rclone may quit on its
+    /// own, while the sweep's target serves nothing and never
+    /// self-exits - waiting would only stall startup.
+    private func reapOrphanedHelper(drive: CloudDrive, pid: Int32) async {
+        // All preconditions, re-verified at signal time: the drive
+        // stayed idle, the process stayed a launchd orphan, the mount
+        // stayed dead (a checked read - an unreadable table rescues
+        // the process, never condemns it), and the pid still carries
+        // this drive's signature (pid recycling defense).
+        func sweepable() async -> Bool {
+            guard phase(for: drive.id) == .unmounted, processes[drive.id] == nil else { return false }
+            guard await rclone.isOrphan(pid: pid) else { return false }
+            guard let table = await rclone.mountTableChecked() else { return false }
+            return !Self.isLiveMount(table, path: drive.mountPath)
+        }
+        guard await sweepable(), (await rclone.findRclonePids(drive: drive)).contains(pid) else { return }
+        Log.mount.info(
+            "Retiring orphaned rclone for \(drive.name, privacy: .public) (pid \(pid)) left by an earlier session"
+        )
+        Shell.signal(pid: pid, SIGTERM)
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            if !Shell.processAlive(pid: pid) { return }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+        guard await sweepable(), (await rclone.findRclonePids(drive: drive)).contains(pid) else { return }
+        Shell.signal(pid: pid, SIGKILL)
     }
 
     // MARK: - Mount points

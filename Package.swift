@@ -23,9 +23,18 @@ let package = Package(
             path: "Sources",
             sources: ["OpenMount", "OpenMountCore"]
         ),
+        // The FinderSync appex source, as its own target so the test
+        // target can import it and CI's swift test exercises the
+        // runtime wiring (principal-class lookup, menu, notification
+        // hop). The app executable never contains it; the shipped
+        // appex binary is built by scripts/build-findersync.sh.
+        .target(
+            name: "OpenMountFinderSync",
+            path: "Sources/OpenMountFinderSync"
+        ),
         .testTarget(
             name: "OpenMountTests",
-            dependencies: ["OpenMount"],
+            dependencies: ["OpenMount", "OpenMountFinderSync"],
             path: "Tests/OpenMountTests"
         ),
     ]

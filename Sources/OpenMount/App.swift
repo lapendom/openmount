@@ -65,7 +65,8 @@ final class AppModel: ObservableObject {
 
     /// Runs once at launch (and at login via the login item):
     /// load config -> detect dependencies -> adopt surviving mounts ->
-    /// mount drives flagged for login.
+    /// sweep orphans left by earlier sessions -> mount drives flagged
+    /// for login.
     func startup() async {
         store.load()
         await dependencies.refresh(preferredRclonePath: store.settings.preferredRclonePath)
@@ -78,6 +79,13 @@ final class AppModel: ObservableObject {
         }
         loginItem.refresh()
         await mounts.reconcileAtLaunch()
+        // Retire rclone processes orphaned by earlier sessions (the
+        // v0.6.0-era leak class; the health check now reaps its own,
+        // but what already leaked needs this one startup pass) AFTER
+        // reconcile adopts the surviving mounts (the sweep never
+        // touches a drive that is mounted, mounting, or owned) and
+        // BEFORE login mounts spawn their new servers.
+        await mounts.sweepOrphanedHelpers()
         await mounts.mountDrivesFlaggedForLogin()
         let driveCount = store.drives.count
         Log.app.info("\(Brand.appName) started (\(driveCount) drive(s) configured)") // ui-strings:allow - log line, not user-facing
