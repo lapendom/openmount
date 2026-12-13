@@ -557,6 +557,104 @@ struct E2ERunner {
             check(false, "D2 section failed: \(error.localizedDescription)")
         }
 
+        // 16. Startup orphan-sweep regression (v0.8.0): a REAL rclone
+        // orphaned by an earlier session (parent gone, reparented to
+        // launchd, the drive's signature in argv, no live mount) must be
+        // retired by sweepOrphanedHelpers(), while a live mount's server
+        // is never touched. The unit suite drives this against fake
+        // binaries and /bin/sleep stand-ins; this is the real-binary leg.
+        do {
+            let binary = dependencies.rcloneURL ?? URL(fileURLWithPath: "/usr/local/bin/rclone")
+            try await rclone.configCreate(
+                name: "e2esweep", type: "alias", parameters: ["remote": sourceDir.path])
+
+            // The stray: a configured-but-never-mounted drive plus a real
+            // serve-nfs child detached through a shell that exits
+            // immediately, so rclone reparents to launchd (ppid 1) -
+            // exactly the shape v0.6.0-era sessions leaked.
+            let sweepMount = workRoot.appendingPathComponent("mnt-sweep", isDirectory: true)
+            var strayDrive = CloudDrive(
+                name: "Sweep Stray", remoteName: "e2esweep", provider: .s3, mountPath: sweepMount.path)
+            strayDrive.mountAtLogin = false
+            store.upsert(strayDrive)
+            let logsDir = appSupport.appendingPathComponent("logs", isDirectory: true)
+            try? fm.createDirectory(at: logsDir, withIntermediateDirectories: true)
+            let strayLog = logsDir.appendingPathComponent("\(strayDrive.id.uuidString).log")
+            _ = try await Shell.run(
+                "/bin/sh",
+                ["-c", "( \"\(binary.path)\" --config \"\(rclone.configURL.path)\" serve nfs e2esweep: --addr 127.0.0.1:0 --log-file \"\(strayLog.path)\" > /dev/null 2>&1 < /dev/null & )"],
+                timeout: 10
+            )
+
+            // The pgrep signature must discover it (config path + remote
+            // token + per-drive log token), and it must be a genuine
+            // ppid-1 orphan - otherwise this scenario is not exercising
+            // the sweep's real-world inputs.
+            var strayPid: Int32?
+            let findDeadline = Date().addingTimeInterval(10)
+            while Date() < findDeadline {
+                strayPid = (await rclone.findRclonePids(drive: strayDrive)).first
+                if strayPid != nil { break }
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+            check(strayPid != nil, "orphan rclone discovered by the drive signature")
+            if let strayPid {
+                check(await rclone.isOrphan(pid: strayPid), "spawned stray reparented to launchd (ppid 1)")
+
+                // A second drive, mounted normally through the app: its
+                // live server must survive the sweep untouched.
+                let liveMount = workRoot.appendingPathComponent("mnt-live", isDirectory: true)
+                try? fm.createDirectory(at: liveMount, withIntermediateDirectories: true)
+                var liveDrive = CloudDrive(
+                    name: "Sweep Live", remoteName: "e2esweep", provider: .s3, mountPath: liveMount.path)
+                liveDrive.mountAtLogin = false
+                store.upsert(liveDrive)
+                await mounts.mount(liveDrive)
+                let liveDeadline = Date().addingTimeInterval(35)
+                while Date() < liveDeadline && mounts.phase(for: liveDrive.id) != .mounted {
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                }
+                check(mounts.phase(for: liveDrive.id) == .mounted, "live drive mounted for the sweep scenario")
+                let livePid = mounts.runtime(for: liveDrive.id).pid
+
+                await mounts.sweepOrphanedHelpers()
+
+                // The reap ladder verifies then SIGTERMs with a 3 s
+                // grace; a real rclone exits on TERM well inside 15 s.
+                let reapDeadline = Date().addingTimeInterval(15)
+                var reaped = false
+                while Date() < reapDeadline {
+                    if !Shell.processAlive(pid: strayPid) { reaped = true; break }
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                }
+                check(reaped, "startup sweep retired the orphaned rclone (pid \(strayPid))")
+                if let livePid {
+                    check(Shell.processAlive(pid: livePid), "live mount's server survived the sweep")
+                }
+                check(mounts.phase(for: liveDrive.id) == .mounted, "live drive still mounted after the sweep")
+
+                // Cleanup: return the store and processes to quiet so the
+                // section never leaks (the defensive kill only fires if
+                // the sweep itself failed, which the check above already
+                // flagged).
+                await mounts.unmount(liveDrive)
+                let quietDeadline = Date().addingTimeInterval(45)
+                while Date() < quietDeadline && mounts.phase(for: liveDrive.id) == .unmounting {
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                }
+                if Shell.processAlive(pid: strayPid) {
+                    Shell.signal(pid: strayPid, SIGKILL)
+                }
+                store.remove(driveID: strayDrive.id)
+                store.remove(driveID: liveDrive.id)
+                try? await rclone.configDelete(name: "e2esweep")
+            } else {
+                check(false, "sweep section: stray never became discoverable")
+            }
+        } catch {
+            check(false, "sweep section failed: \(error.localizedDescription)")
+        }
+
         print(failures.isEmpty ? "E2E: ALL CHECKS PASSED" : "E2E: \(failures.count) CHECK(S) FAILED")
         return failures.isEmpty ? 0 : 1
     }
