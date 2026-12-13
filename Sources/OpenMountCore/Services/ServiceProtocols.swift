@@ -67,6 +67,9 @@ protocol MountManaging: ObservableObject, AnyObject {
     func reportRefreshFailure(_ drive: CloudDrive, _ error: Error)
 
     func reconcileAtLaunch() async
+    /// Startup pass retiring rclone processes orphaned by earlier
+    /// sessions (ppid 1, dead mount, no owned handle); fails closed.
+    func sweepOrphanedHelpers() async
     func mountDrivesFlaggedForLogin() async
 }
 
