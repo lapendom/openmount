@@ -874,6 +874,18 @@ final class MountManager: ObservableObject {
                     process.terminate()
                     _ = await process.exitStatus(timeout: 5)
                     processes[id] = nil
+                } else if let pid = runtime(for: id).pid {
+                    // Adopted session (the app restarted since the mount):
+                    // no owned process handle, but the pid is recorded.
+                    // Reap it before the remount spawns its replacement,
+                    // or the old rclone is orphaned: alive, serving
+                    // nothing, and sharing the drive's cache directory
+                    // with the new process. On 13 Dec 2026 three such
+                    // orphans had accumulated on a live machine after a
+                    // network flap and two app restarts. Same
+                    // ownership-verified SIGTERM/SIGKILL escalation as
+                    // the unmount path uses for adopted sessions.
+                    await waitForExternalExit(drive: drive, pid: pid)
                 }
                 // The terminate may itself have left a stale entry.
                 if await rclone.isMounted(path: drive.mountPath) {
