@@ -171,6 +171,21 @@ struct ParsingTests {
         #expect(entries.first?.fileSystem == "nfs")
     }
 
+    @Test func parseMountTableHandlesOnInVolumeName() {
+        // The mount point is user-controlled (drive names); a volume
+        // named "Skips on Ice" makes the table line
+        // "<source> on /Volumes/Skips on Ice (nfs, ...)". The separator
+        // must be the FIRST " on " (NFS-stack sources never contain
+        // one); anchoring on the last one parses the mount point as
+        // "Ice", hiding a live mount from every table consumer
+        // including the orphan sweep's rescue check.
+        let output = "localhost:/tmp om-src on /Volumes/Skips on Ice (nfs, nodev, nosuid, mounted by sulthonzh)"
+        let entries = RcloneService.parseMountTable(output)
+        #expect(entries.first?.mountPoint == "/Volumes/Skips on Ice")
+        #expect(entries.first?.source == "localhost:/tmp om-src")
+        #expect(entries.first?.fileSystem == "nfs")
+    }
+
     @Test func normalizeMountPathResolvesTmpSymlink() {
         #expect(RcloneService.normalizeMountPath("/tmp/mnt") == "/private/tmp/mnt")
         #expect(RcloneService.normalizeMountPath("/Volumes/Drive") == "/Volumes/Drive")

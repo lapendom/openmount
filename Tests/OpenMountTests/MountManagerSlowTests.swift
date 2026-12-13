@@ -543,6 +543,41 @@ struct MountManagerSlowTests {
     }
 
     @MainActor
+    @Test func startupSweepLeavesLiveMountsAtOnPathsAlone() async throws {
+        let fx = Fixtures()
+        defer { fx.cleanup() }
+        // A volume named "Skips on Ice" embeds " on " in the mount
+        // table line itself. The table must still recognize the live
+        // mount, or the sweep's rescue check goes blind and the server
+        // behind the mounted volume dies - the invariant the test
+        // above pins, driven through the adversarial path.
+        let drive = makeDrive(fx, name: "Skips on Ice")
+        let helper = try LiveProcess(program: URL(fileURLWithPath: "/bin/sleep"), arguments: ["120"])
+        defer {
+            if Shell.processAlive(pid: helper.pid) {
+                Shell.signal(pid: helper.pid, SIGKILL)
+            }
+        }
+        let (manager, rclone, store) = makeHarness(
+            fx,
+            mountPath: drive.mountPath,
+            extraScripts: [
+                "pgrep": pgrepScript(lines: [
+                    "\(helper.pid) \(fx.root.path)/fake-bin/rclone --config \(fx.root.path)/rclone.conf serve nfs omremote: --addr 127.0.0.1:47907 --log-file \(fx.root.path)/logs/\(drive.id.uuidString).log",
+                ]),
+                "ps": psScript(ppid: "1"),
+            ]
+        )
+        await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
+        store.upsert(drive)
+        writeFlag(fx, "mounted-\(URL(fileURLWithPath: drive.mountPath).lastPathComponent)")
+
+        await manager.sweepOrphanedHelpers()
+
+        #expect(Shell.processAlive(pid: helper.pid))
+    }
+
+    @MainActor
     @Test func startupSweepLeavesAnOwnedLiveSessionAlone() async throws {
         let fx = Fixtures()
         defer { fx.cleanup() }
