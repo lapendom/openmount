@@ -1043,7 +1043,23 @@ final class MountManager: ObservableObject {
             self.rcCredentials[id] = nil
             self.stopWatchers(id)
             // A dead NFS server leaves a stale mount entry; clean it up.
-            if await self.rclone.isMounted(path: drive.mountPath) {
+            // The gate fails closed: an unreadable table (nil) may not
+            // read as "not mounted" - the tolerant form's conflation
+            // skips the stale-entry cleanup exactly when the machine is
+            // too loaded to answer the probe (the observed exit-watcher
+            // flake, reproduced as a deterministic test). When the table
+            // cannot be verified, attempt the force-unmount anyway:
+            // diskutil on a path with no mount fails harmlessly and the
+            // error is swallowed, while a skipped cleanup leaves a dead
+            // server's volume hanging with no remaining cleanup path.
+            let table = await self.rclone.mountTableChecked()
+            let staleEntry: Bool
+            if let table {
+                staleEntry = Self.isLiveMount(table, path: drive.mountPath)
+            } else {
+                staleEntry = true
+            }
+            if staleEntry {
                 _ = try? await self.rclone.unmountVolume(at: drive.mountPath, force: true)
             }
             self.setFailed(id, "rclone exited unexpectedly (code \(code)). \(drive.name) was unmounted.")
