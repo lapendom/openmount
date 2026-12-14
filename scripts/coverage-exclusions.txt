@@ -18,8 +18,10 @@
 # [flapping] tag contract: only genuinely timing- or attribution-flapping
 # lines carry [flapping]; untagged entries that mask zero DA:...,0 lines
 # fail scripts/check-coverage.sh with STALE EXCLUSION.
-# Current: 12 entries, 45 range-lines (2026-12-11: MountManager FinderSync
-# narrowed 20 -> 8 in PR #55; stale MountManager.swift:322 pruned).
+# Current: 13 entries, 47 range-lines (2026-12-14: the v0.8.0 gate
+# fixes moved the FinderSync trampoline to MountManager 659-666 and
+# the exit-watcher self-cancel fix added covered lines; the gate
+# review flagged the stale 12/45 header).
 # Cap: 55 range-lines (enforced by scripts/check-coverage.sh).
 # 2026-12-09: every range shifted +2 (the OSS compliance pack's SPDX
 # header insert added two lines at the top of each source file).
