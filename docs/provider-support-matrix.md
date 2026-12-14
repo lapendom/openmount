@@ -6,7 +6,8 @@ backend counts drift with rclone releases). Evidence: `rclone help
 backends` for the authoritative backend list, `rclone config create
 <type> --non-interactive` for experimental verification, and
 `Sources/OpenMountCore/Models/ProviderCatalog.swift` for the
-wizard's actual provider list.
+wizard's actual provider list. Current-latest drift is documented
+in the last section (v1.76.1, checked 2026-12-14).
 
 ## The finding
 
@@ -105,3 +106,37 @@ to expand the wizard: each credential backend is additive
 B2, WebDAV, FTP, SMB, and Box. The evidence says the engine supports
 far more than the wizard exposes; the wizard stays small on purpose
 (quality over checkbox count).
+
+## Drift since the verified snapshot (rclone v1.76.1, checked 2026-12-14)
+
+`version.txt` serves v1.76.1 today, so fresh installs get a newer
+engine than the per-backend verification above. Against
+`rclone help backends` on the v1.76.1 binary: **72 backend types**
+(61 at the snapshot): 12 added, 1 removed. Counts here are
+list-verified, not service-verified: each added backend was checked
+with `rclone config create <type> --non-interactive` on a scratch
+config (the same lightweight evidence model as Tier 2).
+
+Added (10 creatable non-interactively, 2 require interactive setup):
+
+| Backend | Service | `config create` |
+|---|---|---|
+| archive | archive files (zip/tar) as remotes | creatable |
+| cloudinary | Cloudinary | creatable |
+| doi | DOI resolver | creatable |
+| dosya | Dosya.dev | creatable |
+| drime | Drime | creatable |
+| filelu | FileLu | creatable |
+| filen | Filen | creatable |
+| huaweidrive | Huawei Drive | creatable |
+| kdrive | kDrive (Iliad) | creatable |
+| shade | Shade | creatable |
+| iclouddrive | iCloud Drive | needs interactive setup |
+| internxt | Internxt | needs interactive setup |
+
+Removed: `uptobox` (still present and creatable in v1.68.2, the
+verified snapshot above).
+
+The README and release notes quote "56+ others" from the verified
+snapshot; a current-rclone install carries 67 non-wizard backends.
+None of the additions affect the wizard's 5 providers.
