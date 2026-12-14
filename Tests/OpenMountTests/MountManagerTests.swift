@@ -1627,6 +1627,65 @@ struct MountManagerTests {
     }
 
     @MainActor
+    @Test func exitWatcherCleanupYieldsToARemount() async throws {
+        var fx = Fixtures()
+        defer { fx.cleanup() }
+        let drive = makeDrive(fx, name: "Remount Race")
+        fx.killsLeakedProcessesOnCleanup = true
+        let (manager, rclone, store) = makeHarness(
+            fx,
+            mountMode: .diesOnFlagAfterMount,
+            mountPath: drive.mountPath,
+            // After the drive dies, the watcher's mount-table probe
+            // answers slowly (a loaded machine's shape). The user
+            // clears the dead mount and remounts inside that window:
+            // a NEW server owns the drive and the NEW mount is live
+            // when the probe finally answers. The watcher's cleanup
+            // must yield to it - the force-unmount and the setFailed
+            // would otherwise kill the fresh mount and clobber its
+            // healthy phase.
+            extraScripts: [
+                "mount": [
+                    "#!/bin/bash",
+                    #"if [ ! -f "\#(fx.root.path)/die-flag" ]; then"#,
+                    #"  [ -f "\#(fx.root.path)/mounted-Remount Race" ] && echo "omsrc: on \#(normalized(drive.mountPath)) (nfsv4): ""#,
+                    "  exit 0",
+                    "fi",
+                    "sleep 1.5",
+                    #"[ -f "\#(fx.root.path)/mounted-Remount Race" ] && echo "omsrc: on \#(normalized(drive.mountPath)) (nfsv4): ""#,
+                    "exit 0",
+                ].joined(separator: "\n") + "\n"
+            ]
+        )
+        await rclone.updateBinary(fx.root.appendingPathComponent("fake-bin/rclone"))
+        store.upsert(drive)
+
+        await manager.mount(drive)
+        #expect(manager.phase(for: drive.id) == .mounted)
+
+        // The server dies; the watcher enters its slow probe.
+        writeFlag(fx, "die-flag")
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        // The fault is gone; the user clears the dead mount and
+        // remounts while the watcher's probe is still in flight.
+        try? FileManager.default.removeItem(
+            atPath: fx.root.appendingPathComponent("die-flag").path)
+        await manager.unmount(drive)
+        await manager.mount(drive)
+        let remounted = await waitFor(15) { manager.phase(for: drive.id) == .mounted }
+        #expect(remounted)
+
+        // The probe answers "live" for the NEW mount now. Give the
+        // watcher's cleanup every chance to do the wrong thing,
+        // then hold it to the invariant: the remount survives.
+        try? await Task.sleep(nanoseconds: 2_500_000_000)
+        #expect(manager.phase(for: drive.id) == .mounted)
+        #expect(
+            FileManager.default.fileExists(
+                atPath: fx.root.appendingPathComponent("mounted-Remount Race").path))
+    }
+
+    @MainActor
     @Test func openInFinderToleratesAMissingPath() {
         let fx = Fixtures()
         defer { fx.cleanup() }
