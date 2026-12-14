@@ -1065,6 +1065,14 @@ final class MountManager: ObservableObject {
             // error is swallowed, while a skipped cleanup leaves a dead
             // server's volume hanging with no remaining cleanup path.
             let table = await self.rclone.mountTableChecked()
+            // A remount in the cleanup window spawns a new server for
+            // this drive; the table's live entry then belongs to the
+            // NEW mount, and the force-unmount would kill it (and
+            // setFailed would clobber the healthy phase). Re-verify
+            // ownership before acting - the sweep's per-signal
+            // discipline: a drive with a live owner is never the
+            // watcher's to clean.
+            guard self.processes[id] == nil else { return }
             let staleEntry: Bool
             if let table {
                 staleEntry = Self.isLiveMount(table, path: drive.mountPath)
