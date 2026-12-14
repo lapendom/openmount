@@ -15,6 +15,28 @@ struct E2ERunner {
             if !condition { failures.append(label) }
         }
 
+        /// Resolves the real rclone binary for sections that spawn
+        /// stand-alone rclone processes: the RCLONE env (e2e.sh
+        /// exports its own resolution), then the dependency
+        /// manager's detection, then the well-known Homebrew paths
+        /// (/opt/homebrew first - Apple Silicon machines have no
+        /// /usr/local/bin/rclone). Mirrors e2e.sh's ladder so the
+        /// harness never silently falls back to a path that does not
+        /// exist on this machine.
+        func e2eRcloneURL(_ dependencies: DependencyManager) -> URL {
+            let env = ProcessInfo.processInfo.environment
+            if let rclone = env["RCLONE"], !rclone.isEmpty {
+                let url = URL(fileURLWithPath: rclone)
+                if FileManager.default.isExecutableFile(atPath: url.path) { return url }
+            }
+            if let detected = dependencies.rcloneURL { return detected }
+            for candidate in ["/opt/homebrew/bin/rclone", "/usr/local/bin/rclone"] {
+                let url = URL(fileURLWithPath: candidate)
+                if FileManager.default.isExecutableFile(atPath: url.path) { return url }
+            }
+            return URL(fileURLWithPath: "/usr/local/bin/rclone")
+        }
+
         let fm = FileManager.default
         let workRoot = fm.temporaryDirectory.appendingPathComponent("om-e2e-\(UUID().uuidString)", isDirectory: true)
         let appSupport = workRoot.appendingPathComponent("appsupport", isDirectory: true)
@@ -152,7 +174,7 @@ struct E2ERunner {
         try? fm.createDirectory(at: foreignSource, withIntermediateDirectories: true)
         let foreign: LiveProcess?
         do {
-            let binary = dependencies.rcloneURL ?? URL(fileURLWithPath: "/usr/local/bin/rclone")
+            let binary = e2eRcloneURL(dependencies)
             foreign = try LiveProcess(
                 program: binary,
                 arguments: ["nfsmount", foreignSource.path, mountPoint.path, "--vfs-cache-mode", "full"]
@@ -386,7 +408,7 @@ struct E2ERunner {
             // encrypted files and skips clear-named ones by design.
             let cryptSeed = workRoot.appendingPathComponent("crypt-seed.txt")
             try "crypt-seed-data".data(using: .utf8)!.write(to: cryptSeed)
-            let binary = dependencies.rcloneURL ?? URL(fileURLWithPath: "/usr/local/bin/rclone")
+            let binary = e2eRcloneURL(dependencies)
             let copyOutcome = try await Shell.run(
                 binary,
                 ["--config", rclone.configURL.path, "copyto", cryptSeed.path, "\(overlayName):seeded.txt"],
@@ -564,7 +586,7 @@ struct E2ERunner {
         // is never touched. The unit suite drives this against fake
         // binaries and /bin/sleep stand-ins; this is the real-binary leg.
         do {
-            let binary = dependencies.rcloneURL ?? URL(fileURLWithPath: "/usr/local/bin/rclone")
+            let binary = e2eRcloneURL(dependencies)
             try await rclone.configCreate(
                 name: "e2esweep", type: "alias", parameters: ["remote": sourceDir.path])
 
