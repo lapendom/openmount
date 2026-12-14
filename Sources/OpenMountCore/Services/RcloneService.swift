@@ -861,8 +861,12 @@ final class RcloneService: ObservableObject {
     /// mount from every table consumer, including the orphan sweep's
     /// rescue check (which would then kill a live server). Only a
     /// path component ending in " on " could still confuse this
-    /// anchor, which no sanitizer-validated drive name or remote
-    /// subfolder can produce.
+    /// anchor: drive names cannot produce one (the sanitizer strips
+    /// slashes and trims trailing whitespace), but a remotePath
+    /// cloud folder named "Work on " (trailing space) or a
+    /// free-form custom mount path could. That residual class and
+    /// its escalation triggers are accounted for in
+    /// docs/adr-0002-mount-table-source.md.
     nonisolated static func parseMountTable(_ output: String) -> [MountEntry] {
         var entries: [MountEntry] = []
         for rawLine in output.split(separator: "\n") {
