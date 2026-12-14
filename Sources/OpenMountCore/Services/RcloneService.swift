@@ -867,6 +867,18 @@ final class RcloneService: ObservableObject {
     /// free-form custom mount path could. That residual class and
     /// its escalation triggers are accounted for in
     /// docs/adr-0002-mount-table-source.md.
+    /// ADR 0002: whether a mount-table head contains more than one
+    /// " on /" occurrence - the complete, exact signature of the
+    /// parser's residual misparse class (a path component ending in
+    /// " on ": reachable only through a remotePath or custom mount
+    /// path, never a sanitized drive name). The parse keeps the
+    /// first-match anchor; the caller logs the raw line so the
+    /// fourth-defect tripwire can fire in the wild.
+    nonisolated static func hasAmbiguousSeparator(_ head: String) -> Bool {
+        guard let first = head.range(of: " on /") else { return false }
+        return head.range(of: " on /", range: first.upperBound..<head.endIndex) != nil
+    }
+
     nonisolated static func parseMountTable(_ output: String) -> [MountEntry] {
         var entries: [MountEntry] = []
         for rawLine in output.split(separator: "\n") {
@@ -874,6 +886,15 @@ final class RcloneService: ObservableObject {
             guard let parenRange = line.range(of: " (", options: .backwards) else { continue }
             let head = String(line[..<parenRange.lowerBound])
             guard let onRange = head.range(of: " on /") else { continue }
+            // ADR 0002's ambiguity detector: keep the first-match
+            // parse (identical behavior for every unambiguous line,
+            // so v0.8.0's gate-reviewed evidence stays valid) and
+            // surface the ambiguity - the fourth-defect tripwire
+            // fires on exactly this signal.
+            if Self.hasAmbiguousSeparator(head) {
+                Log.mount.warning(
+                    "ambiguous mount table line parsed on the first-match anchor: \(line, privacy: .public)")
+            }
             let source = String(head[..<onRange.lowerBound])
             let mountPoint = String(head[head.index(before: onRange.upperBound)...])
             guard !source.isEmpty, !mountPoint.isEmpty else { continue }

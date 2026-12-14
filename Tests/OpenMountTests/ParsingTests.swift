@@ -209,6 +209,22 @@ struct ParsingTests {
         #expect(entries.first?.source == "gdrive:Work on Hold")
     }
 
+    @Test func parseMountTableFlagsAmbiguousSeparatorLines() {
+        // ADR 0002's residual class: a remotePath (or custom path)
+        // component ending in " on " puts a SECOND " on /" inside the
+        // head. The parse keeps the first-match anchor (behavior is
+        // identical for every unambiguous line) and the line is
+        // logged loudly so the fourth-defect tripwire can fire in
+        // the wild.
+        let output = "gdrive:stuff on /old on /Volumes/Work (macfuse, nodev, nosuid, mounted by sulthonzh)"
+        #expect(RcloneService.hasAmbiguousSeparator("gdrive:stuff on /old on /Volumes/Work"))
+        #expect(!RcloneService.hasAmbiguousSeparator("gdrive:Work on Hold on /Volumes/Work"))
+        #expect(!RcloneService.hasAmbiguousSeparator("omsrc: on /private/tmp/om3-mnt"))
+        let entries = RcloneService.parseMountTable(output)
+        #expect(entries.first?.mountPoint == "/old on /Volumes/Work")
+        #expect(entries.first?.source == "gdrive:stuff")
+    }
+
     @Test func normalizeMountPathResolvesTmpSymlink() {
         #expect(RcloneService.normalizeMountPath("/tmp/mnt") == "/private/tmp/mnt")
         #expect(RcloneService.normalizeMountPath("/Volumes/Drive") == "/Volumes/Drive")
