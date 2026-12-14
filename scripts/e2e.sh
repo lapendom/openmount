@@ -84,6 +84,10 @@ else
         exit 1
     fi
 fi
+# Hand the resolved binary to the Swift harness (main.swift's
+# e2eRcloneURL prefers it), so every stand-alone rclone spawn uses
+# the same binary the mechanism checks verified.
+export RCLONE="$RCLONE_BIN"
 E2E_ROOT="$(mktemp -d /tmp/om-e2e-mech.XXXXXX)"
 mkdir -p "$E2E_ROOT/src" "$E2E_ROOT/mnt"
 
